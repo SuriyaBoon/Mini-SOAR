@@ -1,0 +1,9 @@
+{
+  "checks_json": "{\"account_disabled_in_mock_store\":true,\"all_simulated\":true,\"all_success\":true,\"has_results\":true}",
+  "finding_id": "FND-5B23B800EA777E69",
+  "notes": "all simulated post-conditions passed",
+  "passed": 1,
+  "verification_id": "VER-6F6A92120B22C184",
+  "verified_at": "2026-07-22T10:57:44.463644Z",
+  "verifier_id": "verifier-01"
+}

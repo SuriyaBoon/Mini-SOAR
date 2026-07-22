@@ -1,0 +1,21 @@
+{
+  "action_hash": "fdcb6e9edb5524bdff19a334e61f974cf0809a6c22601b751f513732580aa4d1",
+  "actions": [
+    {
+      "adapter": "mock_disable_account",
+      "type": "disable_account"
+    },
+    {
+      "adapter": "mock_create_ticket",
+      "type": "create_ticket"
+    }
+  ],
+  "created_at": "2026-07-22T10:57:44.373307Z",
+  "created_by": "analyst-01",
+  "environment": "synthetic-lab",
+  "finding_id": "FND-5B23B800EA777E69",
+  "mode": "dry-run",
+  "plan_id": "PLN-FDCB6E9EDB5524BD",
+  "playbook_id": "PB-BF-001",
+  "playbook_version": 1
+}

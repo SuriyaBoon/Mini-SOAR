@@ -1,0 +1,153 @@
+[
+  {
+    "actor_id": "demo-detector",
+    "actor_type": "detection_source",
+    "details": {
+      "alert_id": "ALT-5B23B800EA777E69",
+      "simulated": true,
+      "source": "logwatcher"
+    },
+    "event_hash": "66a8d05df24d0eb0319fc603937c31c23c263409b94dd1dc60ba344391fd74d1",
+    "event_id": "AUD-41288AC20F7FE301",
+    "event_type": "alert_received",
+    "finding_id": "FND-5B23B800EA777E69",
+    "occurred_at": "2026-07-22T10:57:44.339652Z",
+    "previous_hash": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  {
+    "actor_id": "mini-soar",
+    "actor_type": "system",
+    "details": {
+      "playbook_id": "PB-BF-001",
+      "status": "pending_approval"
+    },
+    "event_hash": "5a90991e41c8769d5a48e910e680363ff797f52e0623e45b70a0b8f3b1ed4fa9",
+    "event_id": "AUD-F3A821A6580199F7",
+    "event_type": "finding_created",
+    "finding_id": "FND-5B23B800EA777E69",
+    "occurred_at": "2026-07-22T10:57:44.346250Z",
+    "previous_hash": "66a8d05df24d0eb0319fc603937c31c23c263409b94dd1dc60ba344391fd74d1"
+  },
+  {
+    "actor_id": "approver-01",
+    "actor_type": "security_responder",
+    "details": {
+      "action_hash": "fdcb6e9edb5524bdff19a334e61f974cf0809a6c22601b751f513732580aa4d1",
+      "approval_id": "APR-837C227BB2A36281",
+      "reason": "Approved synthetic portfolio response"
+    },
+    "event_hash": "ed71a4e7f041904dcec4d7a61ef78189456a3a047d2aa079c2b9e29643bd2313",
+    "event_id": "AUD-CBF3B77A749325CD",
+    "event_type": "approval_approved",
+    "finding_id": "FND-5B23B800EA777E69",
+    "occurred_at": "2026-07-22T10:57:44.365275Z",
+    "previous_hash": "5a90991e41c8769d5a48e910e680363ff797f52e0623e45b70a0b8f3b1ed4fa9"
+  },
+  {
+    "actor_id": "analyst-01",
+    "actor_type": "soc_analyst",
+    "details": {
+      "action_hash": "fdcb6e9edb5524bdff19a334e61f974cf0809a6c22601b751f513732580aa4d1",
+      "mode": "dry-run",
+      "plan_id": "PLN-FDCB6E9EDB5524BD"
+    },
+    "event_hash": "db41d3c469289b606075582f1a9caecf160df48b866920758048d2ac4211d280",
+    "event_id": "AUD-4AD1BA13F4E80DB7",
+    "event_type": "plan_created",
+    "finding_id": "FND-5B23B800EA777E69",
+    "occurred_at": "2026-07-22T10:57:44.385116Z",
+    "previous_hash": "ed71a4e7f041904dcec4d7a61ef78189456a3a047d2aa079c2b9e29643bd2313"
+  },
+  {
+    "actor_id": "worker-01",
+    "actor_type": "response_worker",
+    "details": {
+      "mode": "dry-run",
+      "plan_id": "PLN-FDCB6E9EDB5524BD",
+      "simulated": true
+    },
+    "event_hash": "4d3ae217e52fd23d9d4ac921a535e1199f3a6f8e8074ed2416fc2be935c80ee0",
+    "event_id": "AUD-9890548FF5E95C74",
+    "event_type": "response_started",
+    "finding_id": "FND-5B23B800EA777E69",
+    "occurred_at": "2026-07-22T10:57:44.396185Z",
+    "previous_hash": "db41d3c469289b606075582f1a9caecf160df48b866920758048d2ac4211d280"
+  },
+  {
+    "actor_id": "worker-01",
+    "actor_type": "response_worker",
+    "details": {
+      "adapter": "mock_disable_account",
+      "result_id": "RES-9761485A778DCBA2",
+      "simulated": true
+    },
+    "event_hash": "5f5de6693a1f532ba3aeae43b4cf838c8b13c727c67f0968bce64cf45439ad5d",
+    "event_id": "AUD-51CBFD461B927730",
+    "event_type": "mock_action_completed",
+    "finding_id": "FND-5B23B800EA777E69",
+    "occurred_at": "2026-07-22T10:57:44.423239Z",
+    "previous_hash": "4d3ae217e52fd23d9d4ac921a535e1199f3a6f8e8074ed2416fc2be935c80ee0"
+  },
+  {
+    "actor_id": "worker-01",
+    "actor_type": "response_worker",
+    "details": {
+      "adapter": "mock_create_ticket",
+      "result_id": "RES-10C84FE0C0BCBE79",
+      "simulated": true
+    },
+    "event_hash": "e6a07f0a9975b4533a5a91cf4c9070a1ea9ea70d1e4eca081157446f8b75b129",
+    "event_id": "AUD-21FC55546DCAE6CA",
+    "event_type": "mock_action_completed",
+    "finding_id": "FND-5B23B800EA777E69",
+    "occurred_at": "2026-07-22T10:57:44.440561Z",
+    "previous_hash": "5f5de6693a1f532ba3aeae43b4cf838c8b13c727c67f0968bce64cf45439ad5d"
+  },
+  {
+    "actor_id": "worker-01",
+    "actor_type": "response_worker",
+    "details": {
+      "plan_id": "PLN-FDCB6E9EDB5524BD",
+      "result_count": 2,
+      "simulated": true
+    },
+    "event_hash": "3c4df1f363249c619e45922a2f5d78eb0929e4d7e4b379d5f3c0ad5fec5da695",
+    "event_id": "AUD-75C9180A905E731B",
+    "event_type": "response_completed",
+    "finding_id": "FND-5B23B800EA777E69",
+    "occurred_at": "2026-07-22T10:57:44.452060Z",
+    "previous_hash": "e6a07f0a9975b4533a5a91cf4c9070a1ea9ea70d1e4eca081157446f8b75b129"
+  },
+  {
+    "actor_id": "verifier-01",
+    "actor_type": "verifier",
+    "details": {
+      "checks": {
+        "account_disabled_in_mock_store": true,
+        "all_simulated": true,
+        "all_success": true,
+        "has_results": true
+      },
+      "verification_id": "VER-6F6A92120B22C184"
+    },
+    "event_hash": "4852f949f0fe57a99e5ca03e4da1fef2e3dea31b6354e67632f760ed0ba0b8d0",
+    "event_id": "AUD-3A9ABA9A2B23A2B6",
+    "event_type": "verification_passed",
+    "finding_id": "FND-5B23B800EA777E69",
+    "occurred_at": "2026-07-22T10:57:44.476424Z",
+    "previous_hash": "3c4df1f363249c619e45922a2f5d78eb0929e4d7e4b379d5f3c0ad5fec5da695"
+  },
+  {
+    "actor_id": "verifier-01",
+    "actor_type": "verifier",
+    "details": {
+      "reason": "All simulated post-conditions passed"
+    },
+    "event_hash": "51d78827cdac274abfc4465bf7ad8f01bcdfd3a4f635606e3e251718d558d90d",
+    "event_id": "AUD-39A368E99A148445",
+    "event_type": "finding_closed",
+    "finding_id": "FND-5B23B800EA777E69",
+    "occurred_at": "2026-07-22T10:57:44.496904Z",
+    "previous_hash": "4852f949f0fe57a99e5ca03e4da1fef2e3dea31b6354e67632f760ed0ba0b8d0"
+  }
+]

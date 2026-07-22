@@ -1,0 +1,13 @@
+{
+  "action_hash": "fdcb6e9edb5524bdff19a334e61f974cf0809a6c22601b751f513732580aa4d1",
+  "actor_id": "approver-01",
+  "actor_role": "security_responder",
+  "approval_id": "APR-837C227BB2A36281",
+  "decided_at": "2026-07-22T10:57:44.352833Z",
+  "decision": "approved",
+  "expires_at": "2026-07-22T11:27:44.352833Z",
+  "finding_id": "FND-5B23B800EA777E69",
+  "playbook_id": "PB-BF-001",
+  "playbook_version": 1,
+  "reason": "Approved synthetic portfolio response"
+}
