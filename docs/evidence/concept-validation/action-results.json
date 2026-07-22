@@ -1,0 +1,40 @@
+[
+  {
+    "action_type": "disable_account",
+    "actor_id": "worker-01",
+    "adapter": "mock_disable_account",
+    "after_state": {
+      "account": "alice",
+      "enabled": false
+    },
+    "before_state": {
+      "account": "alice",
+      "enabled": true
+    },
+    "created_at": "2026-07-22T10:57:44.416566Z",
+    "finding_id": "FND-5B23B800EA777E69",
+    "plan_id": "PLN-FDCB6E9EDB5524BD",
+    "result_id": "RES-9761485A778DCBA2",
+    "simulated": true,
+    "status": "success"
+  },
+  {
+    "action_type": "create_ticket",
+    "actor_id": "worker-01",
+    "adapter": "mock_create_ticket",
+    "after_state": {
+      "ticket_id": "TKT-980003C19776",
+      "ticket_status": "open"
+    },
+    "before_state": {
+      "finding_id": "FND-5B23B800EA777E69",
+      "ticket_status": "absent"
+    },
+    "created_at": "2026-07-22T10:57:44.433314Z",
+    "finding_id": "FND-5B23B800EA777E69",
+    "plan_id": "PLN-FDCB6E9EDB5524BD",
+    "result_id": "RES-10C84FE0C0BCBE79",
+    "simulated": true,
+    "status": "success"
+  }
+]

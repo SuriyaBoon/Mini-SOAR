@@ -1,0 +1,302 @@
+"""Governed Mini-SOAR workflow service."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from .adapters import get_adapter
+from .models import action_hash, canonical_json, finding_id, normalize_alert, sha256_text, utc_now
+from .playbooks import get_playbook, match_playbook
+from .store import WorkflowStore
+
+
+SEVERITY_RANK = {"low": 1, "medium": 2, "high": 3, "critical": 4}
+
+
+class MiniSoarService:
+    def __init__(self, db_path: str) -> None:
+        self.store = WorkflowStore(db_path)
+
+    @staticmethod
+    def _require_status(finding: dict[str, Any], allowed: set[str]) -> None:
+        if finding["status"] not in allowed:
+            expected = ", ".join(sorted(allowed))
+            raise RuntimeError(
+                f"finding {finding['finding_id']} is {finding['status']}; expected {expected}"
+            )
+
+    def ingest(self, payload: dict[str, Any], actor: str = "detector-connector") -> dict[str, Any]:
+        alert = normalize_alert(payload)
+        stored, created = self.store.insert_alert(alert)
+        if not created:
+            existing = self.store.get_finding_by_alert(stored["alert_id"])
+            self.store.append_audit(
+                "alert_replayed", actor, "detection_source", existing["finding_id"],
+                {"alert_id": stored["alert_id"], "payload_hash": alert["payload_hash"]},
+            )
+            return {"created": False, "alert": stored, "finding": existing}
+
+        playbook = match_playbook(alert["kind"])
+        if playbook and SEVERITY_RANK[alert["severity"]] < SEVERITY_RANK[playbook["minimum_severity"]]:
+            playbook = None
+        fid = finding_id(alert["identity_hash"])
+        status = "pending_approval" if playbook else "manual_review"
+        finding = {
+            "finding_id": fid,
+            "alert_id": alert["alert_id"],
+            "title": alert["message"],
+            "risk_owner": alert["risk_owner"],
+            "severity": alert["severity"],
+            "status": status,
+            "playbook_id": playbook["playbook_id"] if playbook else None,
+            "playbook_version": playbook["version"] if playbook else None,
+            "action_hash": action_hash({"finding_id": fid}, playbook) if playbook else None,
+        }
+        self.store.insert_finding(finding)
+        self.store.append_audit(
+            "alert_received", actor, "detection_source", fid,
+            {"alert_id": alert["alert_id"], "source": alert["source"], "simulated": True},
+        )
+        self.store.append_audit(
+            "finding_created", "mini-soar", "system", fid,
+            {"status": status, "playbook_id": finding["playbook_id"]},
+        )
+        if not playbook:
+            self.store.append_audit(
+                "manual_review_required", "mini-soar", "system", fid,
+                {"reason": "no allowlisted playbook for alert kind"},
+            )
+        return {"created": True, "alert": alert, "finding": self.store.get_finding(fid)}
+
+    def decide(
+        self,
+        finding_id_value: str,
+        actor: str,
+        role: str,
+        decision: str,
+        reason: str,
+    ) -> dict[str, Any]:
+        finding = self.store.get_finding(finding_id_value)
+        self._require_status(finding, {"pending_approval"})
+        if decision not in {"approved", "rejected"}:
+            raise ValueError("decision must be approved or rejected")
+        if not reason.strip():
+            raise ValueError("approval reason is required")
+        if actor == finding["risk_owner"]:
+            raise PermissionError("risk owner cannot approve their own finding")
+
+        playbook = get_playbook(finding["playbook_id"])
+        if role not in playbook["allowed_roles"]:
+            raise PermissionError(f"role {role} is not allowed to approve {playbook['playbook_id']}")
+        current_hash = action_hash(finding, playbook)
+        if current_hash != finding["action_hash"]:
+            raise RuntimeError("playbook action hash changed; reassessment is required")
+
+        decided_at = datetime.now(timezone.utc)
+        expires_at = decided_at + timedelta(minutes=playbook["approval_ttl_minutes"])
+        approval_seed = f"{finding_id_value}|{actor}|{decision}|{decided_at.isoformat()}"
+        record = {
+            "approval_id": "APR-" + sha256_text(approval_seed)[:16].upper(),
+            "finding_id": finding_id_value,
+            "playbook_id": playbook["playbook_id"],
+            "playbook_version": playbook["version"],
+            "action_hash": current_hash,
+            "actor_id": actor,
+            "actor_role": role,
+            "decision": decision,
+            "reason": reason.strip(),
+            "expires_at": expires_at.isoformat().replace("+00:00", "Z"),
+            "decided_at": decided_at.isoformat().replace("+00:00", "Z"),
+        }
+        self.store.insert_approval(record)
+        new_status = "approved" if decision == "approved" else "rejected"
+        self.store.update_finding(finding_id_value, new_status)
+        self.store.append_audit(
+            f"approval_{decision}", actor, role, finding_id_value,
+            {"approval_id": record["approval_id"], "action_hash": current_hash, "reason": reason},
+        )
+        return record
+
+    def plan(self, finding_id_value: str, actor: str) -> dict[str, Any]:
+        finding = self.store.get_finding(finding_id_value)
+        self._require_status(finding, {"approved"})
+        approval = self.store.latest_approval(finding_id_value)
+        if not approval or approval["decision"] != "approved":
+            raise RuntimeError("an approved decision is required")
+        if self._expired(approval["expires_at"]):
+            raise RuntimeError("approval has expired")
+
+        playbook = get_playbook(finding["playbook_id"])
+        current_hash = action_hash(finding, playbook)
+        if approval["action_hash"] != current_hash or finding["action_hash"] != current_hash:
+            raise RuntimeError("approval does not match the current response plan")
+        plan_id = "PLN-" + current_hash[:16].upper()
+        plan = {
+            "plan_id": plan_id,
+            "finding_id": finding_id_value,
+            "playbook_id": playbook["playbook_id"],
+            "playbook_version": playbook["version"],
+            "action_hash": current_hash,
+            "actions": playbook["actions"],
+            "mode": "dry-run",
+            "environment": "synthetic-lab",
+            "created_by": actor,
+            "created_at": utc_now(),
+        }
+        self.store.insert_plan(plan)
+        self.store.update_finding(finding_id_value, "planned")
+        self.store.append_audit(
+            "plan_created", actor, "soc_analyst", finding_id_value,
+            {"plan_id": plan_id, "action_hash": current_hash, "mode": "dry-run"},
+        )
+        return plan
+
+    def execute(self, finding_id_value: str, actor: str, dry_run: bool = True) -> list[dict[str, Any]]:
+        if not dry_run:
+            raise RuntimeError("live execution is not implemented; Mini-SOAR is concept-only")
+        finding = self.store.get_finding(finding_id_value)
+        self._require_status(finding, {"planned", "pending_verification"})
+        plan = self.store.get_plan(finding_id_value)
+        approval = self.store.latest_approval(finding_id_value)
+        if not approval or self._expired(approval["expires_at"]):
+            raise RuntimeError("a current approved decision is required for execution")
+        if approval["action_hash"] != plan["action_hash"]:
+            raise RuntimeError("approval and plan action hashes do not match")
+
+        existing = {(item["adapter"], item["action_type"]): item for item in self.store.action_results(finding_id_value)}
+        alert = self.store.get_alert_for_finding(finding_id_value)
+        context = {
+            "finding_id": finding_id_value,
+            "title": finding["title"],
+            "account": alert["account"],
+            "asset_id": alert["asset_id"],
+        }
+        self.store.append_audit(
+            "response_started", actor, "response_worker", finding_id_value,
+            {"plan_id": plan["plan_id"], "mode": "dry-run", "simulated": True},
+        )
+        results: list[dict[str, Any]] = []
+        for index, action in enumerate(plan["actions"], start=1):
+            key = (action["adapter"], action["type"])
+            if key in existing:
+                results.append(existing[key])
+                continue
+            adapter = get_adapter(action["adapter"])
+            before, after = adapter.execute(self.store, context)
+            result_seed = f"{plan['plan_id']}|{action['adapter']}|{action['type']}"
+            result = {
+                "result_id": "RES-" + sha256_text(result_seed)[:16].upper(),
+                "plan_id": plan["plan_id"],
+                "finding_id": finding_id_value,
+                "adapter": action["adapter"],
+                "action_type": action["type"],
+                "simulated": True,
+                "before_state": before,
+                "after_state": after,
+                "status": "success",
+                "actor_id": actor,
+                "created_at": utc_now(),
+                "step": index,
+            }
+            self.store.insert_action_result(result)
+            results.append(result)
+            self.store.append_audit(
+                "mock_action_completed", actor, "response_worker", finding_id_value,
+                {"adapter": action["adapter"], "result_id": result["result_id"], "simulated": True},
+            )
+
+        self.store.update_finding(finding_id_value, "pending_verification", executor_id=actor)
+        self.store.append_audit(
+            "response_completed", actor, "response_worker", finding_id_value,
+            {"plan_id": plan["plan_id"], "result_count": len(results), "simulated": True},
+        )
+        return self.store.action_results(finding_id_value)
+
+    def verify(
+        self,
+        finding_id_value: str,
+        actor: str,
+        passed: bool | None = None,
+        notes: str = "",
+    ) -> dict[str, Any]:
+        finding = self.store.get_finding(finding_id_value)
+        self._require_status(finding, {"pending_verification"})
+        if actor == finding["executor_id"]:
+            raise PermissionError("response worker cannot verify their own action")
+        alert = self.store.get_alert_for_finding(finding_id_value)
+        results = self.store.action_results(finding_id_value)
+        checks = {
+            "has_results": bool(results),
+            "all_simulated": bool(results) and all(item["simulated"] for item in results),
+            "all_success": bool(results) and all(item["status"] == "success" for item in results),
+        }
+        if alert["kind"] == "brute_force":
+            checks["account_disabled_in_mock_store"] = bool(alert["account"]) and not self.store.mock_account(alert["account"])["enabled"]
+        elif alert["kind"] == "malware":
+            checks["host_isolated_in_mock_store"] = self.store.mock_asset(alert["asset_id"])["network_state"] == "isolated"
+        elif alert["kind"] == "privilege_escalation":
+            checks["mock_ticket_created"] = any(item["action_type"] == "create_ticket" for item in results)
+
+        calculated = all(checks.values())
+        final_passed = calculated if passed is None else bool(passed and calculated)
+        seed = f"{finding_id_value}|{actor}|{utc_now()}"
+        record = {
+            "verification_id": "VER-" + sha256_text(seed)[:16].upper(),
+            "finding_id": finding_id_value,
+            "verifier_id": actor,
+            "passed": final_passed,
+            "checks": checks,
+            "notes": notes or ("all simulated post-conditions passed" if final_passed else "verification failed"),
+            "verified_at": utc_now(),
+        }
+        self.store.insert_verification(record)
+        self.store.update_finding(finding_id_value, "verified" if final_passed else "manual_review")
+        self.store.append_audit(
+            "verification_passed" if final_passed else "verification_failed",
+            actor, "verifier", finding_id_value,
+            {"verification_id": record["verification_id"], "checks": checks},
+        )
+        return record
+
+    def close(self, finding_id_value: str, actor: str, reason: str) -> dict[str, Any]:
+        finding = self.store.get_finding(finding_id_value)
+        self._require_status(finding, {"verified"})
+        if not reason.strip():
+            raise ValueError("closure reason is required")
+        self.store.update_finding(finding_id_value, "closed")
+        self.store.close_ticket(finding_id_value)
+        self.store.append_audit(
+            "finding_closed", actor, "verifier", finding_id_value, {"reason": reason.strip()},
+        )
+        return self.store.get_finding(finding_id_value)
+
+    def export_evidence(self, finding_id_value: str, output_dir: str) -> dict[str, Any]:
+        snapshot = self.store.snapshot(finding_id_value)
+        target = Path(output_dir)
+        target.mkdir(parents=True, exist_ok=True)
+        files = {
+            "alert.json": snapshot["alert"],
+            "finding.json": snapshot["finding"],
+            "approval.json": snapshot["approval"],
+            "response-plan.json": snapshot["plan"],
+            "action-results.json": snapshot["action_results"],
+            "verification.json": snapshot["verification"],
+            "ticket.json": snapshot["ticket"],
+            "audit-events.json": snapshot["audit"],
+        }
+        checksums = []
+        for name, content in files.items():
+            encoded = json.dumps(content, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+            (target / name).write_text(encoded, encoding="utf-8")
+            checksums.append(f"{sha256_text(encoded)}  {name}")
+        manifest = "\n".join(sorted(checksums)) + "\n"
+        (target / "SHA256SUMS.txt").write_text(manifest, encoding="utf-8")
+        return {"output_dir": str(target), "files": sorted([*files, "SHA256SUMS.txt"])}
+
+    @staticmethod
+    def _expired(value: str) -> bool:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return parsed <= datetime.now(timezone.utc)

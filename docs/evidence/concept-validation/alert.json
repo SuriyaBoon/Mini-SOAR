@@ -1,0 +1,18 @@
+{
+  "account": "alice",
+  "alert_id": "ALT-5B23B800EA777E69",
+  "asset_id": "WIN-DC01",
+  "detected_at": "2026-07-22T10:00:00Z",
+  "environment": "synthetic-lab",
+  "evidence_ref": "sample://logwatcher/alerts/001",
+  "identity_hash": "5b23b800ea777e6988ea7dac57a31ab1b639aad5267a0ef513dace23ba8947fd",
+  "kind": "brute_force",
+  "message": "Five failed logons from 203.0.113.45 within five minutes",
+  "payload_hash": "5c66ec26bb9a80aa8d52d619256c6bdc6c850c5160da1f4b259167d3b65a7f3f",
+  "received_at": "2026-07-22T10:57:44.327022Z",
+  "risk_owner": "asset-owner-01",
+  "severity": "high",
+  "source": "logwatcher",
+  "source_event_id": "EVT-4625-DEMO-001",
+  "source_ip": "203.0.113.45"
+}

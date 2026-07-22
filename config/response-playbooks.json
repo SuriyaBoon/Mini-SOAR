@@ -1,0 +1,27 @@
+{
+  "environment": "synthetic-lab",
+  "dry_run_only": true,
+  "playbooks": [
+    {
+      "id": "PB-BF-001",
+      "version": 1,
+      "trigger": "brute_force",
+      "actions": ["mock_disable_account", "mock_create_ticket"],
+      "approval_roles": ["security_responder", "security_manager"]
+    },
+    {
+      "id": "PB-PE-001",
+      "version": 1,
+      "trigger": "privilege_escalation",
+      "actions": ["mock_create_ticket"],
+      "approval_roles": ["security_manager"]
+    },
+    {
+      "id": "PB-ML-001",
+      "version": 1,
+      "trigger": "malware",
+      "actions": ["mock_isolate_host", "mock_create_ticket"],
+      "approval_roles": ["security_manager"]
+    }
+  ]
+}

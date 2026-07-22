@@ -1,0 +1,197 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+
+from mini_soar.service import MiniSoarService
+
+
+def alert(kind: str = "brute_force", event_id: str = "EVT-1") -> dict:
+    payload = {
+        "source": "logwatcher",
+        "source_event_id": event_id,
+        "kind": kind,
+        "severity": "critical" if kind != "brute_force" else "high",
+        "detected_at": "2026-07-22T10:00:00Z",
+        "asset_id": "WIN-DC01",
+        "account": "alice",
+        "source_ip": "203.0.113.45",
+        "message": f"Synthetic {kind} alert",
+        "environment": "synthetic-lab",
+        "risk_owner": "asset-owner-01",
+    }
+    if kind == "malware":
+        payload["asset_id"] = "WIN-WS02"
+    return payload
+
+
+class MiniSoarWorkflowTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.db = self.root / "mini-soar.db"
+        self.service = MiniSoarService(str(self.db))
+
+    def tearDown(self) -> None:
+        self.temp.cleanup()
+
+    def ingest(self, kind: str = "brute_force", event_id: str = "EVT-1") -> str:
+        result = self.service.ingest(alert(kind, event_id))
+        return result["finding"]["finding_id"]
+
+    def approve_plan_execute(self, finding_id: str, role: str = "security_responder") -> None:
+        self.service.decide(
+            finding_id, "approver-01", role, "approved", "Approved synthetic response"
+        )
+        self.service.plan(finding_id, "analyst-01")
+        self.service.execute(finding_id, "worker-01", dry_run=True)
+
+    def test_complete_brute_force_lifecycle(self) -> None:
+        finding_id = self.ingest()
+        self.approve_plan_execute(finding_id)
+        verification = self.service.verify(finding_id, "verifier-01")
+        closed = self.service.close(finding_id, "verifier-01", "Checks passed")
+
+        self.assertTrue(verification["passed"])
+        self.assertEqual(closed["status"], "closed")
+        self.assertFalse(self.service.store.mock_account("alice")["enabled"])
+        snapshot = self.service.store.snapshot(finding_id)
+        self.assertEqual(snapshot["ticket"]["status"], "closed")
+        self.assertTrue(all(item["simulated"] for item in snapshot["action_results"]))
+
+    def test_replay_returns_existing_finding_without_second_action(self) -> None:
+        first = self.service.ingest(alert())
+        second = self.service.ingest(alert())
+        self.assertTrue(first["created"])
+        self.assertFalse(second["created"])
+        self.assertEqual(first["finding"]["finding_id"], second["finding"]["finding_id"])
+
+    def test_unknown_kind_routes_to_manual_review(self) -> None:
+        result = self.service.ingest(alert("unknown_kind"))
+        self.assertEqual(result["finding"]["status"], "manual_review")
+        with self.assertRaises(RuntimeError):
+            self.service.plan(result["finding"]["finding_id"], "analyst-01")
+
+    def test_low_severity_alert_routes_to_manual_review(self) -> None:
+        payload = alert()
+        payload["severity"] = "medium"
+        result = self.service.ingest(payload)
+        self.assertEqual(result["finding"]["status"], "manual_review")
+
+    def test_non_synthetic_environment_is_rejected(self) -> None:
+        payload = alert()
+        payload["environment"] = "production"
+        with self.assertRaises(PermissionError):
+            self.service.ingest(payload)
+
+    def test_risk_owner_cannot_approve_own_finding(self) -> None:
+        finding_id = self.ingest()
+        with self.assertRaises(PermissionError):
+            self.service.decide(
+                finding_id, "asset-owner-01", "security_manager", "approved", "self approval"
+            )
+
+    def test_wrong_role_cannot_approve(self) -> None:
+        finding_id = self.ingest("malware")
+        with self.assertRaises(PermissionError):
+            self.service.decide(
+                finding_id, "approver-01", "security_responder", "approved", "wrong role"
+            )
+
+    def test_plan_requires_approval(self) -> None:
+        finding_id = self.ingest()
+        with self.assertRaises(RuntimeError):
+            self.service.plan(finding_id, "analyst-01")
+
+    def test_action_hash_change_invalidates_approval(self) -> None:
+        finding_id = self.ingest()
+        self.service.decide(
+            finding_id, "approver-01", "security_responder", "approved", "safe"
+        )
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE findings SET action_hash='changed' WHERE finding_id=?", (finding_id,))
+            db.commit()
+        with self.assertRaises(RuntimeError):
+            self.service.plan(finding_id, "analyst-01")
+
+    def test_expired_approval_blocks_planning(self) -> None:
+        finding_id = self.ingest()
+        self.service.decide(
+            finding_id, "approver-01", "security_responder", "approved", "safe"
+        )
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute(
+                "UPDATE approvals SET expires_at='2020-01-01T00:00:00Z' WHERE finding_id=?",
+                (finding_id,),
+            )
+            db.commit()
+        with self.assertRaises(RuntimeError):
+            self.service.plan(finding_id, "analyst-01")
+
+    def test_live_execution_is_blocked(self) -> None:
+        finding_id = self.ingest()
+        self.service.decide(
+            finding_id, "approver-01", "security_responder", "approved", "safe"
+        )
+        self.service.plan(finding_id, "analyst-01")
+        with self.assertRaises(RuntimeError):
+            self.service.execute(finding_id, "worker-01", dry_run=False)
+
+    def test_executor_cannot_verify_own_action(self) -> None:
+        finding_id = self.ingest()
+        self.approve_plan_execute(finding_id)
+        with self.assertRaises(PermissionError):
+            self.service.verify(finding_id, "worker-01")
+
+    def test_malware_playbook_isolates_only_mock_asset(self) -> None:
+        finding_id = self.ingest("malware")
+        self.approve_plan_execute(finding_id, role="security_manager")
+        result = self.service.verify(finding_id, "verifier-01")
+        self.assertTrue(result["passed"])
+        self.assertEqual(
+            self.service.store.mock_asset("WIN-WS02")["network_state"], "isolated"
+        )
+
+    def test_privilege_escalation_creates_mock_ticket(self) -> None:
+        finding_id = self.ingest("privilege_escalation")
+        self.approve_plan_execute(finding_id, role="security_manager")
+        result = self.service.verify(finding_id, "verifier-01")
+        self.assertTrue(result["checks"]["mock_ticket_created"])
+
+    def test_evidence_package_uses_relative_manifest_names(self) -> None:
+        finding_id = self.ingest()
+        self.approve_plan_execute(finding_id)
+        self.service.verify(finding_id, "verifier-01")
+        output = self.root / "evidence"
+        result = self.service.export_evidence(finding_id, str(output))
+        manifest = (output / "SHA256SUMS.txt").read_text(encoding="utf-8")
+        self.assertIn("alert.json", manifest)
+        self.assertNotIn(str(self.root), manifest)
+        self.assertIn("SHA256SUMS.txt", result["files"])
+
+    def test_audit_chain_detects_tampering(self) -> None:
+        self.ingest()
+        valid, _ = self.service.store.verify_audit()
+        self.assertTrue(valid)
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE audit_events SET details_json='{}' WHERE sequence=1")
+            db.commit()
+        valid, message = self.service.store.verify_audit()
+        self.assertFalse(valid)
+        self.assertIn("invalid", message)
+
+    def test_forced_verification_failure_prevents_closure(self) -> None:
+        finding_id = self.ingest()
+        self.approve_plan_execute(finding_id)
+        verification = self.service.verify(finding_id, "verifier-01", passed=False)
+        self.assertFalse(verification["passed"])
+        with self.assertRaises(RuntimeError):
+            self.service.close(finding_id, "verifier-01", "should not close")
+
+
+if __name__ == "__main__":
+    unittest.main()

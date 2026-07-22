@@ -1,0 +1,14 @@
+{
+  "source": "logwatcher",
+  "source_event_id": "EVT-4625-DEMO-001",
+  "kind": "brute_force",
+  "severity": "high",
+  "detected_at": "2026-07-22T10:00:00Z",
+  "asset_id": "WIN-DC01",
+  "account": "alice",
+  "source_ip": "203.0.113.45",
+  "message": "Five failed logons from 203.0.113.45 within five minutes",
+  "evidence_ref": "sample://logwatcher/alerts/001",
+  "environment": "synthetic-lab",
+  "risk_owner": "asset-owner-01"
+}
