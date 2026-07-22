@@ -33,6 +33,16 @@ class MiniSoarService:
         stored, created = self.store.insert_alert(alert)
         if not created:
             existing = self.store.get_finding_by_alert(stored["alert_id"])
+            if stored["payload_hash"] != alert["payload_hash"]:
+                self.store.append_audit(
+                    "alert_identity_conflict", actor, "detection_source", existing["finding_id"],
+                    {
+                        "alert_id": stored["alert_id"],
+                        "stored_payload_hash": stored["payload_hash"],
+                        "received_payload_hash": alert["payload_hash"],
+                    },
+                )
+                raise ValueError("alert identity conflict: payload changed for an existing alert")
             self.store.append_audit(
                 "alert_replayed", actor, "detection_source", existing["finding_id"],
                 {"alert_id": stored["alert_id"], "payload_hash": alert["payload_hash"]},
@@ -266,6 +276,11 @@ class MiniSoarService:
         self._require_status(finding, {"verified"})
         if not reason.strip():
             raise ValueError("closure reason is required")
+        verification = self.store.latest_verification(finding_id_value)
+        if not verification or not verification["passed"]:
+            raise RuntimeError("a successful verification is required before closure")
+        if actor != verification["verifier_id"]:
+            raise PermissionError("only the successful verifier can close the finding")
         self.store.update_finding(finding_id_value, "closed")
         self.store.close_ticket(finding_id_value)
         self.store.append_audit(

@@ -12,6 +12,9 @@ license = {text = "MIT"}
 authors = [{name = "Suriya Boonsanong"}]
 dependencies = []
 
+[project.optional-dependencies]
+proof = ["Pillow>=10,<13"]
+
 [project.scripts]
 mini-soar = "mini_soar.cli:main"
 

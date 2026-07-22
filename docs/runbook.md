@@ -18,6 +18,9 @@ python -m mini_soar.cli --db runtime/demo.db demo `
   --output runtime/evidence/brute-force-demo
 
 python -m mini_soar.cli --db runtime/demo.db audit-verify
+
+python scripts/generate_debug_proof.py `
+  --output docs/evidence/debug-validation
 ```
 
 Use a fresh database for each demo scenario.
@@ -30,6 +33,8 @@ Use a fresh database for each demo scenario.
 - The worker and verifier actor IDs differ.
 - Audit verification reports `valid: true`.
 - `SHA256SUMS.txt` contains relative filenames only.
+- The debug proof contains raw test output, a JSON report, two PNG screenshots,
+  and a checksum manifest generated from the same run.
 
 ## Safety warning
 

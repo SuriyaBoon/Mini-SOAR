@@ -125,7 +125,7 @@ allowlisted. The service rejects non-dry-run execution before adapter lookup.
 
 | Failure | Result |
 |---|---|
-| Duplicate alert | Existing finding is reassessed |
+| Exact duplicate alert | Return the existing finding and audit the replay |
 | Unknown alert | Manual review, no adapter |
 | Unauthorized approver | Rejected and audited |
 | Expired approval | Plan or execution blocked |
