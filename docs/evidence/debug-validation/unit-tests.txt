@@ -1,0 +1,25 @@
+test_action_hash_change_invalidates_approval (tests.test_workflow.MiniSoarWorkflowTests.test_action_hash_change_invalidates_approval) ... ok
+test_audit_chain_detects_tampering (tests.test_workflow.MiniSoarWorkflowTests.test_audit_chain_detects_tampering) ... ok
+test_changed_payload_with_same_identity_is_rejected (tests.test_workflow.MiniSoarWorkflowTests.test_changed_payload_with_same_identity_is_rejected) ... ok
+test_complete_brute_force_lifecycle (tests.test_workflow.MiniSoarWorkflowTests.test_complete_brute_force_lifecycle) ... ok
+test_evidence_package_uses_relative_manifest_names (tests.test_workflow.MiniSoarWorkflowTests.test_evidence_package_uses_relative_manifest_names) ... ok
+test_executor_cannot_verify_own_action (tests.test_workflow.MiniSoarWorkflowTests.test_executor_cannot_verify_own_action) ... ok
+test_expired_approval_blocks_planning (tests.test_workflow.MiniSoarWorkflowTests.test_expired_approval_blocks_planning) ... ok
+test_forced_verification_failure_prevents_closure (tests.test_workflow.MiniSoarWorkflowTests.test_forced_verification_failure_prevents_closure) ... ok
+test_invalid_detected_at_is_rejected (tests.test_workflow.MiniSoarWorkflowTests.test_invalid_detected_at_is_rejected) ... ok
+test_live_execution_is_blocked (tests.test_workflow.MiniSoarWorkflowTests.test_live_execution_is_blocked) ... ok
+test_low_severity_alert_routes_to_manual_review (tests.test_workflow.MiniSoarWorkflowTests.test_low_severity_alert_routes_to_manual_review) ... ok
+test_malware_playbook_isolates_only_mock_asset (tests.test_workflow.MiniSoarWorkflowTests.test_malware_playbook_isolates_only_mock_asset) ... ok
+test_non_synthetic_environment_is_rejected (tests.test_workflow.MiniSoarWorkflowTests.test_non_synthetic_environment_is_rejected) ... ok
+test_only_successful_verifier_can_close (tests.test_workflow.MiniSoarWorkflowTests.test_only_successful_verifier_can_close) ... ok
+test_plan_requires_approval (tests.test_workflow.MiniSoarWorkflowTests.test_plan_requires_approval) ... ok
+test_privilege_escalation_creates_mock_ticket (tests.test_workflow.MiniSoarWorkflowTests.test_privilege_escalation_creates_mock_ticket) ... ok
+test_replay_returns_existing_finding_without_second_action (tests.test_workflow.MiniSoarWorkflowTests.test_replay_returns_existing_finding_without_second_action) ... ok
+test_risk_owner_cannot_approve_own_finding (tests.test_workflow.MiniSoarWorkflowTests.test_risk_owner_cannot_approve_own_finding) ... ok
+test_unknown_kind_routes_to_manual_review (tests.test_workflow.MiniSoarWorkflowTests.test_unknown_kind_routes_to_manual_review) ... ok
+test_wrong_role_cannot_approve (tests.test_workflow.MiniSoarWorkflowTests.test_wrong_role_cannot_approve) ... ok
+
+----------------------------------------------------------------------
+Ran 20 tests in 2.621s
+
+OK

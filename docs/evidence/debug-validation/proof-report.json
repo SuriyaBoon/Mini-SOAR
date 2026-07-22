@@ -1,0 +1,65 @@
+{
+  "compile_passed": true,
+  "generated_at": "2026-07-22T13:28:05.256192Z",
+  "git_worktree": "clean",
+  "negative_controls": {
+    "audit_tampering_detected": {
+      "evidence": "audit chain invalid at AUD-4DD59B6C26D7E985",
+      "passed": true
+    },
+    "identity_conflict_blocked": {
+      "evidence": "alert identity conflict: payload changed for an existing alert",
+      "passed": true
+    },
+    "live_execution_blocked": {
+      "evidence": "live execution is not implemented; Mini-SOAR is concept-only",
+      "passed": true
+    },
+    "unauthorized_closer_blocked": {
+      "evidence": "only the successful verifier can close the finding",
+      "passed": true
+    }
+  },
+  "product_boundary": "concept-only; synthetic-lab; mock adapters; no production control plane",
+  "scenarios": {
+    "brute_force": {
+      "action_count": 2,
+      "audit_events": 10,
+      "audit_message": "audit chain valid (10 events)",
+      "audit_valid": true,
+      "finding_id": "FND-5B23B800EA777E69",
+      "playbook_id": "PB-BF-001",
+      "simulated": true,
+      "status": "closed",
+      "verification_passed": true
+    },
+    "malware": {
+      "action_count": 2,
+      "audit_events": 10,
+      "audit_message": "audit chain valid (10 events)",
+      "audit_valid": true,
+      "finding_id": "FND-20ADE77852076203",
+      "playbook_id": "PB-ML-001",
+      "simulated": true,
+      "status": "closed",
+      "verification_passed": true
+    },
+    "privilege_escalation": {
+      "action_count": 1,
+      "audit_events": 9,
+      "audit_message": "audit chain valid (9 events)",
+      "audit_valid": true,
+      "finding_id": "FND-38CA5BD069FF39CD",
+      "playbook_id": "PB-PE-001",
+      "simulated": true,
+      "status": "closed",
+      "verification_passed": true
+    }
+  },
+  "source_revision": "edf9782",
+  "source_tree_sha256": "f9c099c46d3818cbd9d153f7fd23da9785f8a691cb685b817adf910bc89e8a07",
+  "tests": {
+    "count": 20,
+    "passed": true
+  }
+}
