@@ -27,7 +27,9 @@ invoke an adapter directly.
 | Caller claims to be approver | Approval uses explicit actor and role checks |
 | Old approval reused | Expiry and action-hash binding |
 | Playbook changed after approval | Hash mismatch blocks planning/execution |
+| Existing alert identity reused with changed content | Payload-hash conflict is rejected and audited |
 | Worker self-verifies | Actor separation check |
+| Different actor closes a verified finding | Closure is restricted to the successful verifier |
 | Replay triggers response twice | Stable identity and unique action results |
 | Evidence edited | Audit-chain and checksum verification |
 | Production target submitted | Environment boundary rejects it |

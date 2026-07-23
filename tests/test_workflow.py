@@ -70,6 +70,13 @@ class MiniSoarWorkflowTests(unittest.TestCase):
         self.assertFalse(second["created"])
         self.assertEqual(first["finding"]["finding_id"], second["finding"]["finding_id"])
 
+    def test_changed_payload_with_same_identity_is_rejected(self) -> None:
+        self.service.ingest(alert())
+        changed = alert()
+        changed["severity"] = "critical"
+        with self.assertRaisesRegex(ValueError, "identity conflict"):
+            self.service.ingest(changed)
+
     def test_unknown_kind_routes_to_manual_review(self) -> None:
         result = self.service.ingest(alert("unknown_kind"))
         self.assertEqual(result["finding"]["status"], "manual_review")
@@ -86,6 +93,12 @@ class MiniSoarWorkflowTests(unittest.TestCase):
         payload = alert()
         payload["environment"] = "production"
         with self.assertRaises(PermissionError):
+            self.service.ingest(payload)
+
+    def test_invalid_detected_at_is_rejected(self) -> None:
+        payload = alert()
+        payload["detected_at"] = "not-a-timestamp"
+        with self.assertRaisesRegex(ValueError, "ISO-8601"):
             self.service.ingest(payload)
 
     def test_risk_owner_cannot_approve_own_finding(self) -> None:
@@ -146,6 +159,13 @@ class MiniSoarWorkflowTests(unittest.TestCase):
         self.approve_plan_execute(finding_id)
         with self.assertRaises(PermissionError):
             self.service.verify(finding_id, "worker-01")
+
+    def test_only_successful_verifier_can_close(self) -> None:
+        finding_id = self.ingest()
+        self.approve_plan_execute(finding_id)
+        self.service.verify(finding_id, "verifier-01")
+        with self.assertRaises(PermissionError):
+            self.service.close(finding_id, "different-verifier", "should not close")
 
     def test_malware_playbook_isolates_only_mock_asset(self) -> None:
         finding_id = self.ingest("malware")

@@ -366,6 +366,19 @@ class WorkflowStore:
             )
             db.commit()
 
+    def latest_verification(self, finding_id: str) -> dict[str, Any] | None:
+        with closing(self.connect()) as db:
+            row = db.execute(
+                "SELECT * FROM verifications WHERE finding_id=? ORDER BY verified_at DESC LIMIT 1",
+                (finding_id,),
+            ).fetchone()
+        if not row:
+            return None
+        result = dict(row)
+        result["passed"] = bool(result["passed"])
+        result["checks"] = json.loads(result.pop("checks_json"))
+        return result
+
     def upsert_ticket(self, finding_id: str, title: str, status: str) -> dict[str, Any]:
         ticket_id = "TKT-" + sha256_text(finding_id)[:12].upper()
         now = utc_now()

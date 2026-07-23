@@ -38,6 +38,12 @@ def normalize_alert(payload: dict[str, Any]) -> dict[str, Any]:
     if severity not in SEVERITIES:
         raise ValueError(f"unsupported severity: {severity}")
 
+    detected_at = str(payload["detected_at"]).strip()
+    try:
+        datetime.fromisoformat(detected_at.replace("Z", "+00:00"))
+    except ValueError as error:
+        raise ValueError("detected_at must be an ISO-8601 timestamp") from error
+
     environment = str(payload.get("environment", "synthetic-lab")).strip().lower()
     if environment != "synthetic-lab":
         raise PermissionError("only environment=synthetic-lab is allowed")
@@ -47,7 +53,7 @@ def normalize_alert(payload: dict[str, Any]) -> dict[str, Any]:
         "source_event_id": str(payload["source_event_id"]).strip(),
         "kind": kind,
         "severity": severity,
-        "detected_at": str(payload["detected_at"]).strip(),
+        "detected_at": detected_at,
         "asset_id": str(payload["asset_id"]).strip(),
         "account": str(payload.get("account", "")).strip() or None,
         "source_ip": str(payload.get("source_ip", "")).strip() or None,

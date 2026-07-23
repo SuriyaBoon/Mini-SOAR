@@ -108,7 +108,7 @@ sequenceDiagram
 
     D->>S: Submit synthetic alert
     S->>S: Validate and derive stable identity
-    S->>G: Create or reassess finding
+    S->>G: Create or return the existing finding
     S->>L: Record alert and finding events
     S->>S: Match versioned playbook
     S->>A: Request approval for exact action hash
@@ -158,8 +158,12 @@ The full architecture and implementation order are documented in
 
 ## 3. Commands used
 
-Python 3.10 or later is required. The implementation uses only the Python
-standard library.
+Python 3.10 or later is required. The workflow core uses only the Python
+standard library. The optional proof screenshot renderer uses Pillow:
+
+```powershell
+pip install -e ".[proof]"
+```
 
 ### Run the complete concept demo
 
@@ -241,12 +245,15 @@ The automated validation covers:
 
 - a complete brute-force response lifecycle;
 - alert replay without duplicate findings;
+- rejection of changed payloads that reuse an existing alert identity;
+- ISO-8601 validation for detection timestamps;
 - unsupported alerts routed to manual review;
 - rejection of non-synthetic environments;
 - risk-owner and role-based approval restrictions;
 - approval required before planning;
 - hard failure for live execution;
 - response worker and verifier separation;
+- closure restricted to the successful verifier;
 - mock host isolation and ticket creation;
 - sanitized evidence manifests with relative paths;
 - audit-chain tampering detection;
@@ -255,22 +262,40 @@ The automated validation covers:
 Run the checks:
 
 ```powershell
-python -m compileall -q mini_soar tests
+python -m compileall -q mini_soar tests scripts
 python -m unittest discover -v
+python scripts/generate_debug_proof.py --output docs/evidence/debug-validation
 ```
 
 Current local concept validation:
 
 ```text
-17 tests - OK
+20 tests - OK
 Python compile check - OK
-Brute-force end-to-end demo - closed
-Audit chain verification - valid
-Evidence manifest - relative filenames only
+Three end-to-end playbooks - closed
+Four negative security controls - blocked/detected
+Audit chains - valid
+Proof manifest - relative filenames only
 ```
+
+### Actual debug-validation screenshots
+
+![Actual Mini-SOAR debug validation overview](docs/evidence/debug-validation/01-debug-validation-overview.png)
+
+This image is rendered from a fresh local execution of the 20-test suite and
+all three response scenarios. The underlying machine-readable result is
+[`proof-report.json`](docs/evidence/debug-validation/proof-report.json).
+
+![Actual Mini-SOAR negative security controls](docs/evidence/debug-validation/02-security-boundaries.png)
+
+This image records the real exceptions and integrity result produced when the
+proof runner attempted live execution, changed an existing alert payload,
+used a different closer, and modified the audit chain.
 
 Sanitized sample evidence is stored in
 [`docs/evidence/concept-validation/`](docs/evidence/concept-validation/).
+Reproducible debug evidence is stored in
+[`docs/evidence/debug-validation/`](docs/evidence/debug-validation/).
 It proves the local simulated workflow, not a live security response against
 real infrastructure.
 
@@ -306,6 +331,8 @@ The safety boundary is enforced by implementation and tests:
 - actor identity is supplied to explicit workflow operations and cannot be
   taken from an alert payload;
 - approval expires and is bound to the action hash;
+- a changed payload cannot reuse an existing alert identity as a benign replay;
+- only the successful verifier can close a verified finding;
 - raw alert fields are treated as evidence, never as commands;
 - evidence excludes credentials and uses relative manifest paths.
 
