@@ -17,6 +17,84 @@ This repository does **not** claim ISO certification, production readiness, or r
 
 ## How it works
 
+### Enterprise context
+
+```mermaid
+flowchart TB
+    ANALYST["SOC Analyst"]
+    APPROVER["Security Approver"]
+    VERIFIER["Independent Verifier"]
+    AUDITOR["Auditor / Security Manager"]
+
+    subgraph SOURCES["Synthetic Detection Sources"]
+        LW["LogWatcher"]
+        SOC["SOC-Homelab"]
+    end
+
+    subgraph SOAR["Sentinel Mini-SOAR"]
+        INTAKE["Alert Intake and Validation"]
+        FINDING["Finding and Risk Context"]
+        PLAYBOOK["Versioned Playbook"]
+        POLICY["Approval Policy"]
+        PLAN["Response Plan"]
+        WORKER["Dry-run Response Worker"]
+        ADAPTERS["Allowlisted Mock Adapters"]
+        VERIFY["Post-condition Verification"]
+        EVIDENCE["Evidence and Hash-linked Audit"]
+    end
+
+    subgraph TARGETS["Synthetic Target Stores"]
+        IDENTITIES["Mock Identity Store"]
+        ASSETS["Mock Asset Store"]
+        TICKETS["Local Ticket Store"]
+    end
+
+    ANALYST --> INTAKE
+    APPROVER --> POLICY
+    VERIFIER --> VERIFY
+    AUDITOR --> EVIDENCE
+    LW --> INTAKE
+    SOC --> INTAKE
+    INTAKE --> FINDING --> PLAYBOOK --> POLICY --> PLAN --> WORKER --> ADAPTERS
+    ADAPTERS --> IDENTITIES
+    ADAPTERS --> ASSETS
+    ADAPTERS --> TICKETS
+    ADAPTERS --> VERIFY --> EVIDENCE
+
+    REAL["Real Infrastructure"]
+    REAL -. "not connected" .-> ADAPTERS
+```
+
+### Lifecycle sequence
+
+```mermaid
+sequenceDiagram
+    participant D as Detection Source
+    participant S as Mini-SOAR
+    participant G as Governance Store
+    actor A as Security Approver
+    participant W as Response Worker
+    participant M as Mock Adapter
+    actor V as Independent Verifier
+    participant L as Audit Log
+
+    D->>S: Submit synthetic alert
+    S->>S: Validate and derive stable identity
+    S->>G: Create or return the existing finding
+    S->>L: Record alert and finding events
+    S->>S: Match versioned playbook
+    S->>A: Request approval for exact action hash
+    A->>G: Approve or reject
+    G->>L: Record approval decision
+    S->>W: Create approved dry-run plan
+    W->>M: Execute allowlisted mock action
+    M-->>W: Return simulated before and after state
+    W->>L: Record response result
+    W->>V: Submit post-condition evidence
+    V->>G: Pass or fail verification
+    G->>L: Record verification and closure
+```
+
 ### Architecture and data flow
 
 ```mermaid
@@ -69,6 +147,19 @@ stateDiagram-v2
     Rejected --> [*]
     ManualReview --> [*]
     Closed --> [*]
+```
+
+Core controls:
+
+```text
+Risk owner != Approver
+Response worker != Verifier
+No plan before approval
+No execution after approval expiry
+Approval is bound to playbook version, target context, and action hash
+No closure before verification and audit validation
+Replay does not create a second finding or action
+Live execution is blocked in code
 ```
 
 ### Evidence flow
