@@ -25,6 +25,6 @@ test_unknown_kind_routes_to_manual_review (tests.test_workflow.MiniSoarWorkflowT
 test_wrong_role_cannot_approve (tests.test_workflow.MiniSoarWorkflowTests.test_wrong_role_cannot_approve) ... ok
 
 ----------------------------------------------------------------------
-Ran 25 tests in 3.483s
+Ran 25 tests in 2.927s
 
 OK

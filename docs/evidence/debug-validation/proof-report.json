@@ -1,10 +1,10 @@
 {
   "compile_passed": true,
-  "generated_at": "2026-07-25T11:23:58.765293Z",
+  "generated_at": "2026-07-25T11:25:57.319318Z",
   "git_worktree": "modified",
   "negative_controls": {
     "audit_tampering_detected": {
-      "evidence": "audit chain invalid at AUD-AF07678E288478B6",
+      "evidence": "audit chain invalid at AUD-40E64ACB007ED249",
       "passed": true
     },
     "identity_conflict_blocked": {
@@ -56,7 +56,7 @@
       "verification_passed": true
     }
   },
-  "source_revision": "64b9bb0",
+  "source_revision": "17ec0b0",
   "source_tree_sha256": "b81ca26f43668fddb96be3d6e97d4f4821bcdcb07c6b184b73dcca1bd3ff3746",
   "tests": {
     "count": 25,
