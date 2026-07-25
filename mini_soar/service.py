@@ -14,6 +14,13 @@ from .store import WorkflowStore
 
 
 SEVERITY_RANK = {"low": 1, "medium": 2, "high": 3, "critical": 4}
+# Concept-only demo identities. This removes caller-selected roles from the CLI,
+# but it is not a replacement for authenticated production RBAC.
+CONCEPT_ACTOR_ROLES = {
+    "approver-01": ("security_responder", "security_manager"),
+    "proof-approver": ("security_responder", "security_manager"),
+    "approver": ("security_responder",),
+}
 
 
 class MiniSoarService:
@@ -27,6 +34,13 @@ class MiniSoarService:
             raise RuntimeError(
                 f"finding {finding['finding_id']} is {finding['status']}; expected {expected}"
             )
+
+    @staticmethod
+    def _resolve_concept_role(actor: str, allowed_roles: list[str]) -> str:
+        for role in CONCEPT_ACTOR_ROLES.get(actor, ()):
+            if role in allowed_roles:
+                return role
+        raise PermissionError(f"actor {actor} has no allowed concept role")
 
     def ingest(self, payload: dict[str, Any], actor: str = "detector-connector") -> dict[str, Any]:
         alert = normalize_alert(payload)
@@ -63,7 +77,7 @@ class MiniSoarService:
             "status": status,
             "playbook_id": playbook["playbook_id"] if playbook else None,
             "playbook_version": playbook["version"] if playbook else None,
-            "action_hash": action_hash({"finding_id": fid}, playbook) if playbook else None,
+            "action_hash": action_hash({"finding_id": fid}, playbook, alert) if playbook else None,
         }
         self.store.insert_finding(finding)
         self.store.append_audit(
@@ -85,7 +99,6 @@ class MiniSoarService:
         self,
         finding_id_value: str,
         actor: str,
-        role: str,
         decision: str,
         reason: str,
     ) -> dict[str, Any]:
@@ -99,9 +112,9 @@ class MiniSoarService:
             raise PermissionError("risk owner cannot approve their own finding")
 
         playbook = get_playbook(finding["playbook_id"])
-        if role not in playbook["allowed_roles"]:
-            raise PermissionError(f"role {role} is not allowed to approve {playbook['playbook_id']}")
-        current_hash = action_hash(finding, playbook)
+        role = self._resolve_concept_role(actor, playbook["allowed_roles"])
+        alert = self.store.get_alert_for_finding(finding_id_value)
+        current_hash = action_hash(finding, playbook, alert)
         if current_hash != finding["action_hash"]:
             raise RuntimeError("playbook action hash changed; reassessment is required")
 
@@ -140,7 +153,8 @@ class MiniSoarService:
             raise RuntimeError("approval has expired")
 
         playbook = get_playbook(finding["playbook_id"])
-        current_hash = action_hash(finding, playbook)
+        alert = self.store.get_alert_for_finding(finding_id_value)
+        current_hash = action_hash(finding, playbook, alert)
         if approval["action_hash"] != current_hash or finding["action_hash"] != current_hash:
             raise RuntimeError("approval does not match the current response plan")
         plan_id = "PLN-" + current_hash[:16].upper()
@@ -168,7 +182,7 @@ class MiniSoarService:
         if not dry_run:
             raise RuntimeError("live execution is not implemented; Mini-SOAR is concept-only")
         finding = self.store.get_finding(finding_id_value)
-        self._require_status(finding, {"planned", "pending_verification"})
+        self._require_status(finding, {"planned"})
         plan = self.store.get_plan(finding_id_value)
         approval = self.store.latest_approval(finding_id_value)
         if not approval or self._expired(approval["expires_at"]):
@@ -194,8 +208,16 @@ class MiniSoarService:
             if key in existing:
                 results.append(existing[key])
                 continue
-            adapter = get_adapter(action["adapter"])
-            before, after = adapter.execute(self.store, context)
+            try:
+                adapter = get_adapter(action["adapter"])
+                before, after = adapter.execute(self.store, context)
+            except Exception as error:
+                self.store.update_finding(finding_id_value, "manual_review")
+                self.store.append_audit(
+                    "mock_action_failed", actor, "response_worker", finding_id_value,
+                    {"adapter": action["adapter"], "action_type": action["type"], "error": str(error)},
+                )
+                raise RuntimeError(f"response action failed: {action['adapter']}") from error
             result_seed = f"{plan['plan_id']}|{action['adapter']}|{action['type']}"
             result = {
                 "result_id": "RES-" + sha256_text(result_seed)[:16].upper(),
@@ -238,10 +260,14 @@ class MiniSoarService:
             raise PermissionError("response worker cannot verify their own action")
         alert = self.store.get_alert_for_finding(finding_id_value)
         results = self.store.action_results(finding_id_value)
+        plan = self.store.get_plan(finding_id_value)
+        expected_actions = [(item["adapter"], item["type"]) for item in plan["actions"]]
+        actual_actions = [(item["adapter"], item["action_type"]) for item in results]
         checks = {
             "has_results": bool(results),
             "all_simulated": bool(results) and all(item["simulated"] for item in results),
             "all_success": bool(results) and all(item["status"] == "success" for item in results),
+            "result_actions_match_plan": sorted(actual_actions) == sorted(expected_actions),
         }
         if alert["kind"] == "brute_force":
             checks["account_disabled_in_mock_store"] = bool(alert["account"]) and not self.store.mock_account(alert["account"])["enabled"]
@@ -281,6 +307,9 @@ class MiniSoarService:
             raise RuntimeError("a successful verification is required before closure")
         if actor != verification["verifier_id"]:
             raise PermissionError("only the successful verifier can close the finding")
+        audit_valid, audit_message = self.store.verify_audit()
+        if not audit_valid:
+            raise RuntimeError(audit_message)
         self.store.update_finding(finding_id_value, "closed")
         self.store.close_ticket(finding_id_value)
         self.store.append_audit(
@@ -290,6 +319,11 @@ class MiniSoarService:
 
     def export_evidence(self, finding_id_value: str, output_dir: str) -> dict[str, Any]:
         snapshot = self.store.snapshot(finding_id_value)
+        if snapshot["finding"]["status"] != "closed":
+            raise RuntimeError("only closed findings can be exported as evidence")
+        audit_valid, audit_message = self.store.verify_audit()
+        if not audit_valid:
+            raise RuntimeError(audit_message)
         target = Path(output_dir)
         target.mkdir(parents=True, exist_ok=True)
         files = {

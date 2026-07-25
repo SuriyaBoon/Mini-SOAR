@@ -36,7 +36,6 @@ def build_parser() -> argparse.ArgumentParser:
         command = sub.add_parser(name, help=f"Record an {decision} decision")
         command.add_argument("--finding", required=True)
         command.add_argument("--actor", required=True)
-        command.add_argument("--role", required=True)
         command.add_argument("--reason", required=True)
         command.set_defaults(decision=decision)
 
@@ -85,7 +84,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "ingest":
         emit(service.ingest(load_json(args.alert), args.actor))
     elif args.command in {"approve", "reject"}:
-        emit(service.decide(args.finding, args.actor, args.role, args.decision, args.reason))
+        emit(service.decide(args.finding, args.actor, args.decision, args.reason))
     elif args.command == "plan":
         emit(service.plan(args.finding, args.actor))
     elif args.command == "execute":
@@ -112,8 +111,7 @@ def main(argv: list[str] | None = None) -> int:
         if finding["status"] == "manual_review":
             emit(service.store.snapshot(finding_id))
             return 0
-        role = "security_manager" if finding["playbook_id"] in {"PB-PE-001", "PB-ML-001"} else "security_responder"
-        service.decide(finding_id, "approver-01", role, "approved", "Approved synthetic portfolio response")
+        service.decide(finding_id, "approver-01", "approved", "Approved synthetic portfolio response")
         service.plan(finding_id, "analyst-01")
         service.execute(finding_id, "worker-01", dry_run=True)
         service.verify(finding_id, "verifier-01")

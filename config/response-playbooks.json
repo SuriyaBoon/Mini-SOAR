@@ -3,25 +3,42 @@
   "dry_run_only": true,
   "playbooks": [
     {
-      "id": "PB-BF-001",
+      "playbook_id": "PB-BF-001",
       "version": 1,
       "trigger": "brute_force",
-      "actions": ["mock_disable_account", "mock_create_ticket"],
-      "approval_roles": ["security_responder", "security_manager"]
+      "minimum_severity": "high",
+      "allowed_roles": ["security_responder", "security_manager"],
+      "approval_ttl_minutes": 30,
+      "max_attempts": 2,
+      "actions": [
+        {"type": "disable_account", "adapter": "mock_disable_account"},
+        {"type": "create_ticket", "adapter": "mock_create_ticket"}
+      ]
     },
     {
-      "id": "PB-PE-001",
+      "playbook_id": "PB-PE-001",
       "version": 1,
       "trigger": "privilege_escalation",
-      "actions": ["mock_create_ticket"],
-      "approval_roles": ["security_manager"]
+      "minimum_severity": "high",
+      "allowed_roles": ["security_manager"],
+      "approval_ttl_minutes": 30,
+      "max_attempts": 2,
+      "actions": [
+        {"type": "create_ticket", "adapter": "mock_create_ticket"}
+      ]
     },
     {
-      "id": "PB-ML-001",
+      "playbook_id": "PB-ML-001",
       "version": 1,
       "trigger": "malware",
-      "actions": ["mock_isolate_host", "mock_create_ticket"],
-      "approval_roles": ["security_manager"]
+      "minimum_severity": "high",
+      "allowed_roles": ["security_manager"],
+      "approval_ttl_minutes": 30,
+      "max_attempts": 2,
+      "actions": [
+        {"type": "isolate_host", "adapter": "mock_isolate_host"},
+        {"type": "create_ticket", "adapter": "mock_create_ticket"}
+      ]
     }
   ]
 }

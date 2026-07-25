@@ -1,48 +1,45 @@
-"""Versioned, allowlisted response playbooks."""
+"""Validated, versioned, allowlisted response playbooks."""
 
 from __future__ import annotations
 
+import json
 from copy import deepcopy
+from pathlib import Path
 from typing import Any
 
 
-PLAYBOOKS: dict[str, dict[str, Any]] = {
-    "brute_force": {
-        "playbook_id": "PB-BF-001",
-        "version": 1,
-        "minimum_severity": "high",
-        "allowed_roles": ["security_responder", "security_manager"],
-        "approval_ttl_minutes": 30,
-        "max_attempts": 2,
-        "actions": [
-            {"type": "disable_account", "adapter": "mock_disable_account"},
-            {"type": "create_ticket", "adapter": "mock_create_ticket"},
-        ],
-    },
-    "privilege_escalation": {
-        "playbook_id": "PB-PE-001",
-        "version": 1,
-        "minimum_severity": "high",
-        "allowed_roles": ["security_manager"],
-        "approval_ttl_minutes": 30,
-        "max_attempts": 2,
-        "actions": [
-            {"type": "create_ticket", "adapter": "mock_create_ticket"},
-        ],
-    },
-    "malware": {
-        "playbook_id": "PB-ML-001",
-        "version": 1,
-        "minimum_severity": "high",
-        "allowed_roles": ["security_manager"],
-        "approval_ttl_minutes": 30,
-        "max_attempts": 2,
-        "actions": [
-            {"type": "isolate_host", "adapter": "mock_isolate_host"},
-            {"type": "create_ticket", "adapter": "mock_create_ticket"},
-        ],
-    },
+CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "response-playbooks.json"
+REQUIRED_FIELDS = {
+    "playbook_id", "version", "trigger", "minimum_severity", "allowed_roles",
+    "approval_ttl_minutes", "max_attempts", "actions",
 }
+
+
+def _load_playbooks() -> dict[str, dict[str, Any]]:
+    payload = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    if payload.get("environment") != "synthetic-lab" or payload.get("dry_run_only") is not True:
+        raise ValueError("playbook configuration must be synthetic-lab and dry-run-only")
+
+    indexed: dict[str, dict[str, Any]] = {}
+    for playbook in payload.get("playbooks", []):
+        if not isinstance(playbook, dict) or REQUIRED_FIELDS - set(playbook):
+            raise ValueError("playbook configuration is incomplete")
+        trigger = playbook["trigger"]
+        actions = playbook["actions"]
+        if not isinstance(trigger, str) or not trigger or trigger in indexed:
+            raise ValueError("playbook trigger must be unique and non-empty")
+        if not isinstance(actions, list) or not actions or any(
+            not isinstance(action, dict) or set(action) != {"type", "adapter"}
+            for action in actions
+        ):
+            raise ValueError(f"playbook {trigger} has invalid actions")
+        indexed[trigger] = deepcopy(playbook)
+    if not indexed:
+        raise ValueError("at least one playbook is required")
+    return indexed
+
+
+PLAYBOOKS = _load_playbooks()
 
 
 def match_playbook(kind: str) -> dict[str, Any] | None:

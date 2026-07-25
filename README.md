@@ -1,49 +1,21 @@
 # Sentinel Mini-SOAR
 
+Sentinel Mini-SOAR is a concept-only Python workflow that turns a synthetic security alert into an approved, simulated response and an auditable evidence package.
+
 [![CI](https://github.com/SuriyaBoon/Mini-SOAR/actions/workflows/ci.yml/badge.svg)](https://github.com/SuriyaBoon/Mini-SOAR/actions/workflows/ci.yml)
 
-Sentinel Mini-SOAR is a concept-only, approval-driven security response
-orchestrator. It connects alerts from projects such as LogWatcher and
-SOC-Homelab to a governed response lifecycle with playbooks, human approval,
-dry-run mock actions, independent verification, tickets, evidence, and a
-tamper-evident audit chain.
+**Stack:** Python 3.10+, SQLite, standard-library workflow core, optional Pillow proof renderer, and GitHub Actions.
+**Status:** Portfolio lab / MVP. It completes one governed response workflow end-to-end against synthetic state; it is not production-ready.
 
-> This repository is a portfolio lab. It cannot change real Active Directory,
-> endpoints, firewalls, EDR platforms, cloud accounts, SIEM systems, or ITSM
-> tools. Every response result is explicitly marked `simulated: true`.
+## What it is
 
-## 1. What it is
+SOC teams often need to turn an alert into a controlled response: determine the target, select a playbook, obtain approval, perform containment, verify the result, and preserve evidence. Mini-SOAR models that lifecycle for three synthetic scenarios: brute force, malware-like activity, and privilege escalation.
 
-SOC analysts often receive an alert and then perform several manual steps:
-identify the affected asset, choose a response playbook, request approval,
-disable an account or isolate a host, open a ticket, verify the outcome, and
-record evidence. Manual execution can be slow, inconsistent, and difficult to
-audit.
+It validates an alert, creates a stable finding, matches a versioned allowlisted playbook, requires a concept approval role, executes only dry-run mock adapters, independently verifies the resulting mock state, and exports evidence with a hash-linked audit trail.
 
-Mini-SOAR demonstrates a controlled alternative:
+This repository does **not** claim ISO certification, production readiness, or replacement of an organisation's SOC, ISMS, SIEM, SOAR, or ITSM platform. It cannot change real Active Directory, endpoints, firewalls, EDR, cloud accounts, SIEM systems, or ticketing systems.
 
-```text
-Detection Alert
-    -> Stable Finding
-    -> Versioned Playbook
-    -> Role-gated Approval
-    -> Dry-run Mock Response
-    -> Independent Verification
-    -> Evidence and Audit
-    -> Closure
-```
-
-The MVP includes three response scenarios:
-
-| Alert | Playbook | Simulated response |
-|---|---|---|
-| Brute force | `PB-BF-001` | Disable a synthetic account and create a local ticket |
-| Privilege escalation | `PB-PE-001` | Create a local incident ticket for analyst review |
-| Malware-like activity | `PB-ML-001` | Isolate a synthetic host and create a local ticket |
-
-Unknown alert kinds are routed to manual review and cannot call an adapter.
-
-## 2. How it works
+## How it works
 
 ### Enterprise context
 
@@ -123,18 +95,55 @@ sequenceDiagram
     G->>L: Record verification and closure
 ```
 
-### State machine
+### Architecture and data flow
+
+```mermaid
+flowchart LR
+    SOURCE["Synthetic alert JSON"] --> CLI["CLI: mini_soar.cli"]
+    CLI --> VALIDATE["Normalize and validate\nmodels.normalize_alert"]
+    VALIDATE --> STORE["SQLite WorkflowStore"]
+    VALIDATE --> MATCH["Validated JSON playbook policy"]
+    MATCH --> FINDING["Stable finding and action hash"]
+    FINDING --> APPROVAL["Approval gate"]
+
+    ACTOR["Concept actor ID"] --> ROLE["Code-owned demo role map"]
+    ROLE --> APPROVAL
+    APPROVAL -->|"approved and unexpired"| PLAN["Dry-run response plan"]
+    APPROVAL -->|"rejected"| REJECTED["Rejected"]
+    PLAN --> WORKER["Response worker"]
+    WORKER --> ADAPTERS["Allowlisted mock adapters"]
+    ADAPTERS --> MOCKS["SQLite mock account, asset, and ticket stores"]
+    MOCKS --> VERIFY["Independent verification"]
+    VERIFY -->|"pass"| CLOSE["Close finding and ticket"]
+    VERIFY -->|"fail"| REVIEW["Manual review"]
+    CLOSE --> EXPORT["Closed-only evidence export"]
+    EXPORT --> EVIDENCE["JSON evidence + SHA256SUMS"]
+
+    AUDIT["Hash-linked SQLite audit events"] --- STORE
+    AUDIT --- APPROVAL
+    AUDIT --- WORKER
+    AUDIT --- VERIFY
+    AUDIT --- CLOSE
+```
+
+`mini_soar/cli.py` is the entry point. `MiniSoarService` in `mini_soar/service.py` enforces the lifecycle; `WorkflowStore` in `mini_soar/store.py` persists state and audit events. Playbooks are loaded and validated from `config/response-playbooks.json` by `mini_soar/playbooks.py`.
+
+The actor-role map is a small code-owned **concept control** in `service.py`; it avoids caller-selected roles in the CLI. It is not authentication and must not be treated as production RBAC.
+
+### Workflow state machine
 
 ```mermaid
 stateDiagram-v2
-    [*] --> PendingApproval
-    PendingApproval --> Rejected
-    PendingApproval --> Approved
-    Approved --> Planned
-    Planned --> PendingVerification: dry-run mock actions complete
+    [*] --> PendingApproval: supported alert at required severity
+    [*] --> ManualReview: unknown kind or below threshold
+    PendingApproval --> Approved: allowed concept actor approves
+    PendingApproval --> Rejected: allowed concept actor rejects
+    Approved --> Planned: approval unexpired and action hash matches
+    Planned --> PendingVerification: all dry-run mock actions succeed
+    Planned --> ManualReview: adapter error
     PendingVerification --> Verified: independent checks pass
-    PendingVerification --> ManualReview: verification fails
-    Verified --> Closed
+    PendingVerification --> ManualReview: checks fail
+    Verified --> Closed: successful verifier closes and audit is valid
     Rejected --> [*]
     ManualReview --> [*]
     Closed --> [*]
@@ -147,25 +156,45 @@ Risk owner != Approver
 Response worker != Verifier
 No plan before approval
 No execution after approval expiry
-Approval is bound to playbook version and action hash
-No closure before verification
+Approval is bound to playbook version, target context, and action hash
+No closure before verification and audit validation
 Replay does not create a second finding or action
 Live execution is blocked in code
 ```
 
-The full architecture and implementation order are documented in
-[`docs/blueprint.md`](docs/blueprint.md).
+### Evidence flow
 
-## 3. Commands used
+```mermaid
+flowchart TB
+    CLOSED["Closed finding"] --> SNAPSHOT["WorkflowStore.snapshot"]
+    SNAPSHOT --> ALERT["alert.json"]
+    SNAPSHOT --> FINDING["finding.json"]
+    SNAPSHOT --> APPROVAL["approval.json"]
+    SNAPSHOT --> PLAN["response-plan.json"]
+    SNAPSHOT --> RESULTS["action-results.json"]
+    SNAPSHOT --> VERIFY["verification.json"]
+    SNAPSHOT --> TICKET["ticket.json"]
+    SNAPSHOT --> AUDIT["audit-events.json"]
+    ALERT --> MANIFEST["SHA256SUMS.txt"]
+    FINDING --> MANIFEST
+    APPROVAL --> MANIFEST
+    PLAN --> MANIFEST
+    RESULTS --> MANIFEST
+    VERIFY --> MANIFEST
+    TICKET --> MANIFEST
+    AUDIT --> MANIFEST
+```
 
-Python 3.10 or later is required. The workflow core uses only the Python
-standard library. The optional proof screenshot renderer uses Pillow:
+## Commands used
+
+Python 3.10 or later is required. The workflow core uses the standard library; the optional proof renderer needs Pillow.
 
 ```powershell
 pip install -e ".[proof]"
+python -m mini_soar.cli --db runtime/manual.db init
 ```
 
-### Run the complete concept demo
+### Run the complete synthetic demo
 
 ```powershell
 python -m mini_soar.cli --db runtime/demo.db demo `
@@ -173,27 +202,17 @@ python -m mini_soar.cli --db runtime/demo.db demo `
   --output runtime/evidence/brute-force-demo
 ```
 
-Expected summary:
+The command runs ingest, approval, planning, dry-run execution, verification, closure, evidence export, and audit verification. It requires a fresh database for that alert.
 
-```text
-status: closed
-simulated: true
-audit.valid: true
-evidence files: 9
-```
-
-### Run each lifecycle step manually
+### Run each workflow step
 
 ```powershell
-python -m mini_soar.cli --db runtime/manual.db init
-
 python -m mini_soar.cli --db runtime/manual.db ingest `
   --alert sample_data/brute-force-alert.json
 
 python -m mini_soar.cli --db runtime/manual.db approve `
   --finding <finding-id> `
   --actor approver-01 `
-  --role security_responder `
   --reason "Approved synthetic containment demo"
 
 python -m mini_soar.cli --db runtime/manual.db plan `
@@ -215,7 +234,7 @@ python -m mini_soar.cli --db runtime/manual.db close `
   --reason "All simulated post-conditions passed"
 ```
 
-### Inspect state and export evidence
+### Inspect and export evidence
 
 ```powershell
 python -m mini_soar.cli --db runtime/manual.db show --finding <finding-id>
@@ -227,39 +246,9 @@ python -m mini_soar.cli --db runtime/manual.db export-evidence `
 python -m mini_soar.cli --db runtime/manual.db audit-verify
 ```
 
-### Try the other scenarios
+`export-evidence` accepts only a closed finding whose audit chain is valid.
 
-```powershell
-python -m mini_soar.cli --db runtime/privilege.db demo `
-  --alert sample_data/privilege-escalation-alert.json `
-  --output runtime/evidence/privilege-demo
-
-python -m mini_soar.cli --db runtime/malware.db demo `
-  --alert sample_data/malware-alert.json `
-  --output runtime/evidence/malware-demo
-```
-
-## 4. Evidence that it works
-
-The automated validation covers:
-
-- a complete brute-force response lifecycle;
-- alert replay without duplicate findings;
-- rejection of changed payloads that reuse an existing alert identity;
-- ISO-8601 validation for detection timestamps;
-- unsupported alerts routed to manual review;
-- rejection of non-synthetic environments;
-- risk-owner and role-based approval restrictions;
-- approval required before planning;
-- hard failure for live execution;
-- response worker and verifier separation;
-- closure restricted to the successful verifier;
-- mock host isolation and ticket creation;
-- sanitized evidence manifests with relative paths;
-- audit-chain tampering detection;
-- verification failure preventing closure.
-
-Run the checks:
+### Run tests and regenerate proof
 
 ```powershell
 python -m compileall -q mini_soar tests scripts
@@ -267,110 +256,103 @@ python -m unittest discover -v
 python scripts/generate_debug_proof.py --output docs/evidence/debug-validation
 ```
 
-Current local concept validation:
+## Evidence that it works
+
+The current local validation recorded in this repository ran:
 
 ```text
-20 tests - OK
-Python compile check - OK
-Three end-to-end playbooks - closed
-Four negative security controls - blocked/detected
-Audit chains - valid
-Proof manifest - relative filenames only
+Ran 25 tests ... OK
 ```
 
-### Actual debug-validation screenshots
+using:
 
-![Actual Mini-SOAR debug validation overview](docs/evidence/debug-validation/01-debug-validation-overview.png)
-
-This image is rendered from a fresh local execution of the 20-test suite and
-all three response scenarios. The underlying machine-readable result is
-[`proof-report.json`](docs/evidence/debug-validation/proof-report.json).
-
-![Actual Mini-SOAR negative security controls](docs/evidence/debug-validation/02-security-boundaries.png)
-
-This image records the real exceptions and integrity result produced when the
-proof runner attempted live execution, changed an existing alert payload,
-used a different closer, and modified the audit chain.
-
-Sanitized sample evidence is stored in
-[`docs/evidence/concept-validation/`](docs/evidence/concept-validation/).
-Reproducible debug evidence is stored in
-[`docs/evidence/debug-validation/`](docs/evidence/debug-validation/).
-It proves the local simulated workflow, not a live security response against
-real infrastructure.
-
-## 5. What problem it solves
-
-Mini-SOAR closes the portfolio gap between detection and response:
-
-```text
-LogWatcher / SOC-Homelab detects
-    -> Mini-SOAR coordinates an approved simulated response
-    -> SentinelGRC receives evidence for governance and closure
+```powershell
+python -m unittest discover -v
 ```
 
-It demonstrates how an organization can reduce inconsistent manual response
-while preserving human authority and auditability:
+The proof runner also compiled the project, completed all three synthetic playbooks, and checked four negative controls. Its machine-readable output is [`proof-report.json`](docs/evidence/debug-validation/proof-report.json):
 
-- the analyst sees one stable finding rather than duplicate alerts;
-- the response is selected from reviewed playbooks;
-- the approver reviews the exact action hash;
-- the worker can run only allowlisted mock adapters;
-- the verifier independently checks the resulting state;
-- the audit record shows who decided, executed, verified, and closed;
-- failures remain visible instead of producing a false closure.
+- `brute_force`: closed, 2 simulated actions, valid 10-event audit chain.
+- `malware`: closed, 2 simulated actions, valid 10-event audit chain.
+- `privilege_escalation`: closed, 1 simulated action, valid 9-event audit chain.
+- Negative controls: live execution blocked, alert identity conflict blocked, unauthorised closure blocked, and audit tampering detected.
+
+![Synthetic workflow validation overview](docs/evidence/debug-validation/01-debug-validation-overview.png)
+
+![Synthetic security-boundary validation](docs/evidence/debug-validation/02-security-boundaries.png)
+
+Two evidence sets are tracked:
+
+- [`docs/evidence/concept-validation/`](docs/evidence/concept-validation/) contains a sanitized single-scenario evidence package: alert, finding, approval, plan, action results, verification, ticket, audit events, and their SHA-256 manifest.
+- [`docs/evidence/debug-validation/`](docs/evidence/debug-validation/) contains reproducible proof output: the test transcript, screenshots rendered from that output, `proof-report.json`, and `SHA256SUMS.txt`.
+
+This is validation against synthetic-lab state. It is not testing against production infrastructure.
+
+## What problem it solves
+
+An analyst response can become inconsistent when each alert requires manual containment steps, approval chasing, ticket creation, verification, and evidence collection. Mini-SOAR demonstrates a repeatable control flow: duplicate alerts resolve to the same stable finding, only reviewed playbooks can be planned, the worker cannot verify its own result, and closure requires successful verification.
+
+The practical portfolio question it answers is: **how can a detection be converted into a controlled, reviewable simulated response without hiding decisions or evidence?**
 
 ## Safety model
 
-The safety boundary is enforced by implementation and tests:
+The following guardrails exist in the code and tests:
 
-- `environment` must equal `synthetic-lab`;
-- `execute(..., dry_run=False)` raises an error;
-- adapters operate only on SQLite mock stores;
-- there are no AD, EDR, firewall, cloud, SIEM, SMTP, or ITSM clients;
-- actor identity is supplied to explicit workflow operations and cannot be
-  taken from an alert payload;
-- approval expires and is bound to the action hash;
-- a changed payload cannot reuse an existing alert identity as a benign replay;
-- only the successful verifier can close a verified finding;
-- raw alert fields are treated as evidence, never as commands;
-- evidence excludes credentials and uses relative manifest paths.
+- `models.normalize_alert()` accepts only `environment="synthetic-lab"` and requires a timezone-bearing ISO-8601 detection timestamp.
+- `MiniSoarService.execute(..., dry_run=False)` always raises; every adapter in `mini_soar/adapters.py` changes only SQLite mock state.
+- `mini_soar/playbooks.py` loads a validated, dry-run-only policy file; adapters are resolved through an allowlist.
+- Approval is bound to playbook version, action list, finding ID, alert ID, account, asset, dry-run mode, and synthetic environment through `action_hash()`.
+- The risk owner cannot approve their own finding; the response worker cannot verify their own action; only the successful verifier can close.
+- Approval expires after the playbook TTL. The finding must be planned before execution, and it cannot be executed again after entering verification.
+- A replay with the same stable identity returns the existing finding. A changed payload under that identity is rejected and audited.
+- Adapter errors move the finding to `manual_review`; closure and evidence export require a valid audit chain.
 
-See [`docs/security-model.md`](docs/security-model.md) for abuse cases and
-production-boundary requirements.
+These controls are designed for the simulated workflow. The local actor map and local hash chain are not substitutes for central authentication or immutable production audit storage.
 
 ## Repository structure
 
 ```text
 Mini-SOAR/
 ├── mini_soar/
-│   ├── models.py          # validation and deterministic identity
-│   ├── playbooks.py       # allowlisted response policy
-│   ├── store.py           # SQLite state and audit chain
-│   ├── adapters.py        # simulation-only actions
-│   ├── service.py         # governed lifecycle
-│   └── cli.py             # operational entrypoint
+│   ├── cli.py          # Command-line entry point
+│   ├── models.py       # Alert validation, stable IDs, and action hashes
+│   ├── playbooks.py    # Validated loading of response-playbooks.json
+│   ├── service.py      # Workflow state transitions and control checks
+│   ├── adapters.py     # Allowlisted simulation-only response actions
+│   └── store.py        # SQLite schema, workflow records, and audit chain
 ├── config/
-│   └── response-playbooks.json
-├── sample_data/
-│   ├── brute-force-alert.json
-│   ├── privilege-escalation-alert.json
-│   └── malware-alert.json
+│   └── response-playbooks.json  # Versioned synthetic/dry-run playbook policy
+├── sample_data/        # Brute-force, malware, and privilege-escalation alerts
 ├── tests/
+│   └── test_workflow.py # Workflow and negative-control tests
+├── scripts/
+│   └── generate_debug_proof.py  # Re-runs validation and renders proof images
 ├── docs/
 │   ├── blueprint.md
-│   ├── security-model.md
 │   ├── runbook.md
-│   └── evidence/concept-validation/
-└── .github/workflows/ci.yml
+│   ├── security-model.md
+│   └── evidence/
+│       ├── concept-validation/
+│       └── debug-validation/
+└── .github/workflows/ci.yml  # Compile, unit-test, and synthetic demo CI
 ```
 
 ## Production boundary
 
-This repository is a portfolio concept, not a deployable enterprise SOAR.
-A real deployment would additionally require authenticated OIDC/SSO identities,
-MFA, PostgreSQL, durable queues, managed secrets, TLS, rate limiting, immutable
-evidence storage, EDR/AD/ITSM integrations, rollback design, monitoring,
-backup/restore testing, incident runbooks, and independent security assessment.
+This repository must not be used to trigger real incident response. Before any production go-live decision, it would need at least:
 
-Those production integrations are intentionally absent from this MVP.
+- authenticated SSO/OIDC identities, MFA, and server-side RBAC;
+- a managed transactional database, migrations, backups, restore tests, and concurrency controls;
+- a durable queue/worker model with timeouts, retries, idempotency leases, and partial-failure recovery;
+- real integrations with scoped service identities, target allowlists, secrets management, TLS, and rollback/compensation design;
+- central structured logging, metrics, tracing, health checks, alerting, and operational runbooks;
+- signed and externally immutable audit/evidence storage, retention controls, and access review;
+- threat modelling, security testing, dependency scanning, deployment automation, and independent assessment.
+
+Those capabilities are intentionally absent. SQLite, the concept actor map, mock adapters, and local evidence files exist only to demonstrate the workflow safely.
+
+## Planned integration
+
+Mini-SOAR exports a closed evidence package that is suitable for a governance/evidence sink. This repository itself contains no SentinelGRC connector or network integration; within this repository, that connection is **designed as an artifact boundary, not built as a runtime dependency**.
+
+The current repository boundary is therefore explicit: Mini-SOAR produces synthetic, closed, verified evidence; any external system must consume that evidence through separately reviewed integration code.

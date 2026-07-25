@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 from mini_soar.service import MiniSoarService
 
@@ -43,9 +44,9 @@ class MiniSoarWorkflowTests(unittest.TestCase):
         result = self.service.ingest(alert(kind, event_id))
         return result["finding"]["finding_id"]
 
-    def approve_plan_execute(self, finding_id: str, role: str = "security_responder") -> None:
+    def approve_plan_execute(self, finding_id: str) -> None:
         self.service.decide(
-            finding_id, "approver-01", role, "approved", "Approved synthetic response"
+            finding_id, "approver-01", "approved", "Approved synthetic response"
         )
         self.service.plan(finding_id, "analyst-01")
         self.service.execute(finding_id, "worker-01", dry_run=True)
@@ -105,14 +106,14 @@ class MiniSoarWorkflowTests(unittest.TestCase):
         finding_id = self.ingest()
         with self.assertRaises(PermissionError):
             self.service.decide(
-                finding_id, "asset-owner-01", "security_manager", "approved", "self approval"
+                finding_id, "asset-owner-01", "approved", "self approval"
             )
 
     def test_wrong_role_cannot_approve(self) -> None:
         finding_id = self.ingest("malware")
         with self.assertRaises(PermissionError):
             self.service.decide(
-                finding_id, "approver-01", "security_responder", "approved", "wrong role"
+                finding_id, "approver", "approved", "wrong role"
             )
 
     def test_plan_requires_approval(self) -> None:
@@ -123,7 +124,7 @@ class MiniSoarWorkflowTests(unittest.TestCase):
     def test_action_hash_change_invalidates_approval(self) -> None:
         finding_id = self.ingest()
         self.service.decide(
-            finding_id, "approver-01", "security_responder", "approved", "safe"
+            finding_id, "approver-01", "approved", "safe"
         )
         with closing(sqlite3.connect(self.db)) as db:
             db.execute("UPDATE findings SET action_hash='changed' WHERE finding_id=?", (finding_id,))
@@ -134,7 +135,7 @@ class MiniSoarWorkflowTests(unittest.TestCase):
     def test_expired_approval_blocks_planning(self) -> None:
         finding_id = self.ingest()
         self.service.decide(
-            finding_id, "approver-01", "security_responder", "approved", "safe"
+            finding_id, "approver-01", "approved", "safe"
         )
         with closing(sqlite3.connect(self.db)) as db:
             db.execute(
@@ -148,7 +149,7 @@ class MiniSoarWorkflowTests(unittest.TestCase):
     def test_live_execution_is_blocked(self) -> None:
         finding_id = self.ingest()
         self.service.decide(
-            finding_id, "approver-01", "security_responder", "approved", "safe"
+            finding_id, "approver-01", "approved", "safe"
         )
         self.service.plan(finding_id, "analyst-01")
         with self.assertRaises(RuntimeError):
@@ -169,7 +170,7 @@ class MiniSoarWorkflowTests(unittest.TestCase):
 
     def test_malware_playbook_isolates_only_mock_asset(self) -> None:
         finding_id = self.ingest("malware")
-        self.approve_plan_execute(finding_id, role="security_manager")
+        self.approve_plan_execute(finding_id)
         result = self.service.verify(finding_id, "verifier-01")
         self.assertTrue(result["passed"])
         self.assertEqual(
@@ -178,7 +179,7 @@ class MiniSoarWorkflowTests(unittest.TestCase):
 
     def test_privilege_escalation_creates_mock_ticket(self) -> None:
         finding_id = self.ingest("privilege_escalation")
-        self.approve_plan_execute(finding_id, role="security_manager")
+        self.approve_plan_execute(finding_id)
         result = self.service.verify(finding_id, "verifier-01")
         self.assertTrue(result["checks"]["mock_ticket_created"])
 
@@ -186,6 +187,7 @@ class MiniSoarWorkflowTests(unittest.TestCase):
         finding_id = self.ingest()
         self.approve_plan_execute(finding_id)
         self.service.verify(finding_id, "verifier-01")
+        self.service.close(finding_id, "verifier-01", "Checks passed")
         output = self.root / "evidence"
         result = self.service.export_evidence(finding_id, str(output))
         manifest = (output / "SHA256SUMS.txt").read_text(encoding="utf-8")
@@ -211,6 +213,47 @@ class MiniSoarWorkflowTests(unittest.TestCase):
         self.assertFalse(verification["passed"])
         with self.assertRaises(RuntimeError):
             self.service.close(finding_id, "verifier-01", "should not close")
+
+    def test_empty_risk_owner_is_rejected(self) -> None:
+        payload = alert()
+        payload["risk_owner"] = ""
+        with self.assertRaisesRegex(ValueError, "risk_owner"):
+            self.service.ingest(payload)
+
+    def test_timestamp_requires_timezone(self) -> None:
+        payload = alert()
+        payload["detected_at"] = "2026-07-22T10:00:00"
+        with self.assertRaisesRegex(ValueError, "timezone"):
+            self.service.ingest(payload)
+
+    def test_failed_adapter_moves_finding_to_manual_review(self) -> None:
+        finding_id = self.ingest()
+        self.service.decide(finding_id, "approver-01", "approved", "safe")
+        self.service.plan(finding_id, "analyst-01")
+        with patch("mini_soar.service.get_adapter", side_effect=ValueError("adapter unavailable")):
+            with self.assertRaisesRegex(RuntimeError, "response action failed"):
+                self.service.execute(finding_id, "worker-01", dry_run=True)
+        self.assertEqual(self.service.store.get_finding(finding_id)["status"], "manual_review")
+
+    def test_pending_verification_cannot_execute_again(self) -> None:
+        finding_id = self.ingest()
+        self.approve_plan_execute(finding_id)
+        with self.assertRaises(RuntimeError):
+            self.service.execute(finding_id, "worker-02", dry_run=True)
+
+    def test_export_requires_closed_valid_audit(self) -> None:
+        finding_id = self.ingest()
+        with self.assertRaisesRegex(RuntimeError, "closed"):
+            self.service.export_evidence(finding_id, str(self.root / "evidence"))
+
+        self.approve_plan_execute(finding_id)
+        self.service.verify(finding_id, "verifier-01")
+        self.service.close(finding_id, "verifier-01", "Checks passed")
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE audit_events SET details_json='{}' WHERE sequence=1")
+            db.commit()
+        with self.assertRaisesRegex(RuntimeError, "audit chain invalid"):
+            self.service.export_evidence(finding_id, str(self.root / "evidence"))
 
 
 if __name__ == "__main__":
