@@ -1,10 +1,10 @@
 {
   "compile_passed": true,
-  "generated_at": "2026-07-22T13:28:05.256192Z",
-  "git_worktree": "clean",
+  "generated_at": "2026-07-25T11:23:58.765293Z",
+  "git_worktree": "modified",
   "negative_controls": {
     "audit_tampering_detected": {
-      "evidence": "audit chain invalid at AUD-4DD59B6C26D7E985",
+      "evidence": "audit chain invalid at AUD-AF07678E288478B6",
       "passed": true
     },
     "identity_conflict_blocked": {
@@ -56,10 +56,10 @@
       "verification_passed": true
     }
   },
-  "source_revision": "edf9782",
-  "source_tree_sha256": "f9c099c46d3818cbd9d153f7fd23da9785f8a691cb685b817adf910bc89e8a07",
+  "source_revision": "64b9bb0",
+  "source_tree_sha256": "b81ca26f43668fddb96be3d6e97d4f4821bcdcb07c6b184b73dcca1bd3ff3746",
   "tests": {
-    "count": 20,
+    "count": 25,
     "passed": true
   }
 }
