@@ -193,7 +193,6 @@ python -m mini_soar.cli --db runtime/manual.db ingest `
 python -m mini_soar.cli --db runtime/manual.db approve `
   --finding <finding-id> `
   --actor approver-01 `
-  --role security_responder `
   --reason "Approved synthetic containment demo"
 
 python -m mini_soar.cli --db runtime/manual.db plan `
@@ -270,7 +269,7 @@ python scripts/generate_debug_proof.py --output docs/evidence/debug-validation
 Current local concept validation:
 
 ```text
-20 tests - OK
+25 tests - OK
 Python compile check - OK
 Three end-to-end playbooks - closed
 Four negative security controls - blocked/detected
@@ -330,6 +329,8 @@ The safety boundary is enforced by implementation and tests:
 - there are no AD, EDR, firewall, cloud, SIEM, SMTP, or ITSM clients;
 - actor identity is supplied to explicit workflow operations and cannot be
   taken from an alert payload;
+- the CLI derives a concept role from its code-owned demo actor map; this is
+  a portfolio control only and is not production authentication;
 - approval expires and is bound to the action hash;
 - a changed payload cannot reuse an existing alert identity as a benign replay;
 - only the successful verifier can close a verified finding;

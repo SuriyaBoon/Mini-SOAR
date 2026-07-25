@@ -44,8 +44,7 @@ def complete_scenario(name: str, sample: Path, work: Path) -> dict:
     ingested = service.ingest(load_json(sample), "proof-detector")
     finding = ingested["finding"]
     finding_id = finding["finding_id"]
-    role = "security_manager" if name in {"privilege_escalation", "malware"} else "security_responder"
-    service.decide(finding_id, "proof-approver", role, "approved", "Approved proof scenario")
+    service.decide(finding_id, "proof-approver", "approved", "Approved proof scenario")
     service.plan(finding_id, "proof-analyst")
     results = service.execute(finding_id, "proof-worker", dry_run=True)
     verification = service.verify(finding_id, "proof-verifier")
@@ -71,7 +70,7 @@ def negative_controls(work: Path) -> dict:
     service = MiniSoarService(str(work / "live-block.db"))
     payload = load_json(SAMPLES["brute_force"])
     finding_id = service.ingest(payload)["finding"]["finding_id"]
-    service.decide(finding_id, "approver", "security_responder", "approved", "proof")
+    service.decide(finding_id, "approver", "approved", "proof")
     service.plan(finding_id, "analyst")
     try:
         service.execute(finding_id, "worker", dry_run=False)
@@ -93,7 +92,7 @@ def negative_controls(work: Path) -> dict:
 
     closure = MiniSoarService(str(work / "closure.db"))
     closure_id = closure.ingest(payload)["finding"]["finding_id"]
-    closure.decide(closure_id, "approver", "security_responder", "approved", "proof")
+    closure.decide(closure_id, "approver", "approved", "proof")
     closure.plan(closure_id, "analyst")
     closure.execute(closure_id, "worker", dry_run=True)
     closure.verify(closure_id, "verifier-01")

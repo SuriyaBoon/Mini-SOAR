@@ -25,7 +25,7 @@ The runner performs:
 ## Actual result
 
 ```text
-20 tests passed
+25 tests passed
 3 of 3 scenarios closed after independent verification
 4 of 4 negative controls blocked or detected
 All scenario actions simulated
