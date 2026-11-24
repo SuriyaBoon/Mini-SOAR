@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import tempfile
@@ -194,6 +195,23 @@ class MiniSoarWorkflowTests(unittest.TestCase):
         self.assertIn("alert.json", manifest)
         self.assertNotIn(str(self.root), manifest)
         self.assertIn("SHA256SUMS.txt", result["files"])
+
+    def test_evidence_manifest_matches_written_bytes(self) -> None:
+        finding_id = self.ingest()
+        self.approve_plan_execute(finding_id)
+        self.service.verify(finding_id, "verifier-01")
+        self.service.close(finding_id, "verifier-01", "Checks passed")
+        output = self.root / "evidence-bytes"
+        result = self.service.export_evidence(finding_id, str(output))
+        manifest = (output / "SHA256SUMS.txt").read_text(encoding="utf-8")
+        entries = [line.split("  ", 1) for line in manifest.splitlines() if line.strip()]
+        self.assertTrue(entries)
+        self.assertEqual(len(entries), len(result["files"]) - 1)
+        for expected, name in entries:
+            self.assertNotIn("\\", name)
+            self.assertFalse(Path(name).is_absolute())
+            digest = hashlib.sha256((output / name).read_bytes()).hexdigest()
+            self.assertEqual(digest, expected, f"manifest hash mismatch for {name}")
 
     def test_audit_chain_detects_tampering(self) -> None:
         self.ingest()

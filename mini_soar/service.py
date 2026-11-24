@@ -339,10 +339,10 @@ class MiniSoarService:
         checksums = []
         for name, content in files.items():
             encoded = json.dumps(content, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
-            (target / name).write_text(encoded, encoding="utf-8")
+            (target / name).write_bytes(encoded.encode("utf-8"))
             checksums.append(f"{sha256_text(encoded)}  {name}")
         manifest = "\n".join(sorted(checksums)) + "\n"
-        (target / "SHA256SUMS.txt").write_text(manifest, encoding="utf-8")
+        (target / "SHA256SUMS.txt").write_bytes(manifest.encode("utf-8"))
         return {"output_dir": str(target), "files": sorted([*files, "SHA256SUMS.txt"])}
 
     @staticmethod
