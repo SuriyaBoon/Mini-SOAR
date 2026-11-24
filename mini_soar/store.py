@@ -145,6 +145,15 @@ class WorkflowStore:
     def _dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
         return dict(row) if row is not None else None
 
+    @staticmethod
+    def _decode_verification(row: sqlite3.Row | None) -> dict[str, Any] | None:
+        result = WorkflowStore._dict(row)
+        if result is None:
+            return None
+        result["passed"] = bool(result["passed"])
+        result["checks"] = json.loads(result.pop("checks_json"))
+        return result
+
     def append_audit(
         self,
         event_type: str,
@@ -372,12 +381,7 @@ class WorkflowStore:
                 "SELECT * FROM verifications WHERE finding_id=? ORDER BY verified_at DESC LIMIT 1",
                 (finding_id,),
             ).fetchone()
-        if not row:
-            return None
-        result = dict(row)
-        result["passed"] = bool(result["passed"])
-        result["checks"] = json.loads(result.pop("checks_json"))
-        return result
+        return self._decode_verification(row)
 
     def upsert_ticket(self, finding_id: str, title: str, status: str) -> dict[str, Any]:
         ticket_id = "TKT-" + sha256_text(finding_id)[:12].upper()
@@ -450,7 +454,7 @@ class WorkflowStore:
                 item["details"] = json.loads(item.pop("details_json"))
                 audit.append(item)
             ticket = self._dict(db.execute("SELECT * FROM tickets WHERE finding_id=?", (finding_id,)).fetchone())
-            verification = self._dict(db.execute(
+            verification = self._decode_verification(db.execute(
                 "SELECT * FROM verifications WHERE finding_id=? ORDER BY verified_at DESC LIMIT 1",
                 (finding_id,),
             ).fetchone())

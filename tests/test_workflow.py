@@ -213,6 +213,22 @@ class MiniSoarWorkflowTests(unittest.TestCase):
             digest = hashlib.sha256((output / name).read_bytes()).hexdigest()
             self.assertEqual(digest, expected, f"manifest hash mismatch for {name}")
 
+    def test_exported_verification_uses_decoded_schema(self) -> None:
+        finding_id = self.ingest()
+        self.approve_plan_execute(finding_id)
+        self.service.verify(finding_id, "verifier-01")
+        self.service.close(finding_id, "verifier-01", "Checks passed")
+        output = self.root / "evidence-schema"
+        self.service.export_evidence(finding_id, str(output))
+        verification = json.loads((output / "verification.json").read_text(encoding="utf-8"))
+        self.assertIsInstance(verification["passed"], bool)
+        self.assertTrue(verification["passed"])
+        self.assertIsInstance(verification["checks"], dict)
+        self.assertTrue(verification["checks"]["all_success"])
+        self.assertNotIn("checks_json", verification)
+        self.assertIn("verification_id", verification)
+        self.assertIn("verified_at", verification)
+
     def test_audit_chain_detects_tampering(self) -> None:
         self.ingest()
         valid, _ = self.service.store.verify_audit()
