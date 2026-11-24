@@ -1,0 +1,3 @@
+# Evidence files are hash-manifested: keep bytes exact (no EOL translation).
+docs/evidence/** -text
+*.png binary
