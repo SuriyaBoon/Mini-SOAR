@@ -1,12 +1,24 @@
+test_audit_verify_exit_codes (tests.test_cli.CliTests.test_audit_verify_exit_codes) ... ok
+test_demo_all_scenarios (tests.test_cli.CliTests.test_demo_all_scenarios) ... ok
+test_demo_rejects_reused_database (tests.test_cli.CliTests.test_demo_rejects_reused_database) ... ok
+test_execute_requires_dry_run_flag (tests.test_cli.CliTests.test_execute_requires_dry_run_flag) ... ok
+test_full_lifecycle_via_cli (tests.test_cli.CliTests.test_full_lifecycle_via_cli) ... ok
+test_init_creates_database (tests.test_cli.CliTests.test_init_creates_database) ... ok
+test_reject_marks_finding_rejected (tests.test_cli.CliTests.test_reject_marks_finding_rejected) ... ok
+test_playbook_config_is_not_loaded_from_repo_root (tests.test_packaging.PackagingTests.test_playbook_config_is_not_loaded_from_repo_root) ... ok
+test_playbook_config_is_packaged (tests.test_packaging.PackagingTests.test_playbook_config_is_packaged) ... ok
+test_concurrent_appends_keep_audit_chain_valid (tests.test_store_concurrency.StoreConcurrencyTests.test_concurrent_appends_keep_audit_chain_valid) ... ok
 test_action_hash_change_invalidates_approval (tests.test_workflow.MiniSoarWorkflowTests.test_action_hash_change_invalidates_approval) ... ok
 test_audit_chain_detects_tampering (tests.test_workflow.MiniSoarWorkflowTests.test_audit_chain_detects_tampering) ... ok
 test_changed_payload_with_same_identity_is_rejected (tests.test_workflow.MiniSoarWorkflowTests.test_changed_payload_with_same_identity_is_rejected) ... ok
 test_complete_brute_force_lifecycle (tests.test_workflow.MiniSoarWorkflowTests.test_complete_brute_force_lifecycle) ... ok
 test_empty_risk_owner_is_rejected (tests.test_workflow.MiniSoarWorkflowTests.test_empty_risk_owner_is_rejected) ... ok
+test_evidence_manifest_matches_written_bytes (tests.test_workflow.MiniSoarWorkflowTests.test_evidence_manifest_matches_written_bytes) ... ok
 test_evidence_package_uses_relative_manifest_names (tests.test_workflow.MiniSoarWorkflowTests.test_evidence_package_uses_relative_manifest_names) ... ok
 test_executor_cannot_verify_own_action (tests.test_workflow.MiniSoarWorkflowTests.test_executor_cannot_verify_own_action) ... ok
 test_expired_approval_blocks_planning (tests.test_workflow.MiniSoarWorkflowTests.test_expired_approval_blocks_planning) ... ok
 test_export_requires_closed_valid_audit (tests.test_workflow.MiniSoarWorkflowTests.test_export_requires_closed_valid_audit) ... ok
+test_exported_verification_uses_decoded_schema (tests.test_workflow.MiniSoarWorkflowTests.test_exported_verification_uses_decoded_schema) ... ok
 test_failed_adapter_moves_finding_to_manual_review (tests.test_workflow.MiniSoarWorkflowTests.test_failed_adapter_moves_finding_to_manual_review) ... ok
 test_forced_verification_failure_prevents_closure (tests.test_workflow.MiniSoarWorkflowTests.test_forced_verification_failure_prevents_closure) ... ok
 test_invalid_detected_at_is_rejected (tests.test_workflow.MiniSoarWorkflowTests.test_invalid_detected_at_is_rejected) ... ok
@@ -25,6 +37,6 @@ test_unknown_kind_routes_to_manual_review (tests.test_workflow.MiniSoarWorkflowT
 test_wrong_role_cannot_approve (tests.test_workflow.MiniSoarWorkflowTests.test_wrong_role_cannot_approve) ... ok
 
 ----------------------------------------------------------------------
-Ran 25 tests in 2.927s
+Ran 37 tests in 6.910s
 
 OK

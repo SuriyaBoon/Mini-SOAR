@@ -114,6 +114,11 @@ def negative_controls(work: Path) -> dict:
     return checks
 
 
+def write_text_lf(path: Path, text: str) -> None:
+    """Write UTF-8 text with LF endings so manifests verify on Windows and Linux."""
+    path.write_bytes(text.replace("\r\n", "\n").encode("utf-8"))
+
+
 def font(kind: str, size: int) -> ImageFont.FreeTypeFont:
     for candidate in FONT_PATHS[kind]:
         if Path(candidate).exists():
@@ -132,6 +137,9 @@ def draw_wrapped(draw: ImageDraw.ImageDraw, text: str, xy: tuple[int, int], chos
 
 
 def render_overview(report: dict, target: Path) -> None:
+    tests = report["tests"]
+    if tests["count"] <= 0 or not tests["passed"]:
+        raise RuntimeError("refusing to render proof without a passing test suite")
     image = Image.new("RGB", (1600, 1050), "#07111f")
     draw = ImageDraw.Draw(image)
     ui = font("ui", 27)
@@ -143,7 +151,7 @@ def render_overview(report: dict, target: Path) -> None:
     draw.text((70, 55), "Sentinel Mini-SOAR — Debug Validation", font=title, fill=white)
     draw.text((70, 120), f"Actual local execution • {report['generated_at']}", font=ui, fill=muted)
     draw.rounded_rectangle((70, 180, 1530, 315), radius=18, fill="#10243a", outline="#244967", width=2)
-    draw.text((105, 210), "20 / 20 TESTS PASSED", font=ui_bold, fill=green)
+    draw.text((105, 210), f"{tests['count']} / {tests['count']} TESTS PASSED", font=ui_bold, fill=green)
     draw.text((105, 252), f"Base revision: {report['source_revision']}  |  worktree={report['git_worktree']}", font=mono, fill=cyan)
     draw.text((105, 282), f"Source tree: {report['source_tree_sha256'][:16]}  |  Compile: PASS  |  Audit chain: PASS", font=mono, fill=cyan)
 
@@ -211,7 +219,7 @@ def main() -> int:
     test_text = tests.stdout + tests.stderr
     match = re.search(r"Ran (\d+) tests", test_text)
     test_count = int(match.group(1)) if match else 0
-    (output / "unit-tests.txt").write_text(test_text, encoding="utf-8")
+    write_text_lf(output / "unit-tests.txt", test_text)
 
     revision = subprocess.run(
         ["git", "-c", "safe.directory=*", "rev-parse", "--short", "HEAD"],
@@ -255,7 +263,7 @@ def main() -> int:
         raise RuntimeError("proof validation failed")
 
     report_path = output / "proof-report.json"
-    report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    write_text_lf(report_path, json.dumps(report, indent=2, sort_keys=True) + "\n")
     render_overview(report, output / "01-debug-validation-overview.png")
     render_security(report, output / "02-security-boundaries.png")
 
@@ -263,7 +271,7 @@ def main() -> int:
     manifest = []
     for path in sorted(files):
         manifest.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}")
-    (output / "SHA256SUMS.txt").write_text("\n".join(manifest) + "\n", encoding="utf-8")
+    write_text_lf(output / "SHA256SUMS.txt", "\n".join(manifest) + "\n")
     print(json.dumps(report, indent=2, sort_keys=True))
     return 0
 
