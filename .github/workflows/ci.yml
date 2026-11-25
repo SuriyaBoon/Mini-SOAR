@@ -11,17 +11,36 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
       - name: Compile
-        run: python -m compileall -q mini_soar tests
+        run: python -m compileall -q mini_soar tests scripts
       - name: Unit tests
         run: python -m unittest discover -v
-      - name: Concept demo
-        run: >-
-          python -m mini_soar.cli --db runtime/ci-demo.db demo
-          --alert sample_data/brute-force-alert.json
-          --output runtime/evidence/ci-demo
+      - name: Evidence manifests
+        run: |
+          set -euo pipefail
+          (cd docs/evidence/concept-validation && sha256sum -c SHA256SUMS.txt)
+          (cd docs/evidence/debug-validation && sha256sum -c SHA256SUMS.txt)
+      - name: Concept demos
+        run: |
+          set -euo pipefail
+          mkdir -p runtime
+          for scenario in \
+            "brute-force:sample_data/brute-force-alert.json" \
+            "malware:sample_data/malware-alert.json" \
+            "privilege-escalation:sample_data/privilege-escalation-alert.json"; do
+            name="${scenario%%:*}"
+            alert="${scenario#*:}"
+            python -m mini_soar.cli --db "runtime/ci-$name.db" demo \
+              --alert "$alert" \
+              --output "runtime/evidence/ci-$name" | tee "runtime/ci-$name.json"
+            python -c "import json,sys; p=json.load(open(sys.argv[1], encoding='utf-8')); assert p['status'] == 'closed', p; assert p['simulated'] is True, p" "runtime/ci-$name.json"
+          done
