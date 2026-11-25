@@ -1,0 +1,184 @@
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from mini_soar import cli
+
+from contextlib import closing
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SAMPLE_DATA = REPO_ROOT / "sample_data"
+
+
+def run_cli(args: list[str]) -> tuple[int, object]:
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        code = cli.main(args)
+    output = buffer.getvalue().strip()
+    return code, json.loads(output) if output else {}
+
+
+class CliTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._temp.cleanup)
+        self.temp_dir = Path(self._temp.name)
+        self.db_path = self.temp_dir / "cli.db"
+
+    def _ingest(self, sample: str = "brute-force-alert.json") -> str:
+        _, payload = run_cli([
+            "--db", str(self.db_path), "ingest", "--alert", str(SAMPLE_DATA / sample),
+        ])
+        return payload["finding"]["finding_id"]
+
+    def test_init_creates_database(self) -> None:
+        self.assertFalse(self.db_path.exists())
+
+        code, payload = run_cli(["--db", str(self.db_path), "init"])
+
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["status"], "initialized")
+        self.assertEqual(payload["mode"], "concept-only")
+        self.assertTrue(self.db_path.exists())
+
+    def test_full_lifecycle_via_cli(self) -> None:
+        _, ingested = run_cli([
+            "--db", str(self.db_path), "ingest",
+            "--alert", str(SAMPLE_DATA / "brute-force-alert.json"),
+        ])
+        finding_id = ingested["finding"]["finding_id"]
+        self.assertEqual(ingested["finding"]["status"], "pending_approval")
+
+        _, approval = run_cli([
+            "--db", str(self.db_path), "approve", "--finding", finding_id,
+            "--actor", "approver-01", "--reason", "Synthetic approval for CLI test",
+        ])
+        self.assertEqual(approval["decision"], "approved")
+
+        _, plan = run_cli([
+            "--db", str(self.db_path), "plan", "--finding", finding_id,
+            "--actor", "analyst-01",
+        ])
+        self.assertTrue(plan["plan_id"].startswith("PLN-"))
+
+        _, execution = run_cli([
+            "--db", str(self.db_path), "execute", "--finding", finding_id,
+            "--actor", "worker-01", "--dry-run",
+        ])
+        self.assertEqual(len(execution), 2)
+        self.assertTrue(all(result["simulated"] for result in execution))
+
+        _, verification = run_cli([
+            "--db", str(self.db_path), "verify", "--finding", finding_id,
+            "--actor", "verifier-01",
+        ])
+        self.assertTrue(verification["checks"]["all_success"])
+
+        _, closed = run_cli([
+            "--db", str(self.db_path), "close", "--finding", finding_id,
+            "--actor", "verifier-01", "--reason", "All simulated checks passed",
+        ])
+        self.assertEqual(closed["status"], "closed")
+
+        _, snapshot = run_cli([
+            "--db", str(self.db_path), "show", "--finding", finding_id,
+        ])
+        self.assertEqual(snapshot["finding"]["status"], "closed")
+
+        output_dir = self.temp_dir / "evidence"
+        _, evidence = run_cli([
+            "--db", str(self.db_path), "export-evidence", "--finding", finding_id,
+            "--output", str(output_dir),
+        ])
+        self.assertIn("SHA256SUMS.txt", evidence["files"])
+        self.assertTrue((output_dir / "SHA256SUMS.txt").is_file())
+
+    def test_reject_marks_finding_rejected(self) -> None:
+        finding_id = self._ingest()
+
+        _, rejection = run_cli([
+            "--db", str(self.db_path), "reject", "--finding", finding_id,
+            "--actor", "approver-01", "--reason", "Synthetic rejection for CLI test",
+        ])
+        self.assertEqual(rejection["decision"], "rejected")
+
+        _, snapshot = run_cli(["--db", str(self.db_path), "show", "--finding", finding_id])
+        self.assertEqual(snapshot["finding"]["status"], "rejected")
+
+    def test_audit_verify_exit_codes(self) -> None:
+        finding_id = self._ingest()
+
+        code, payload = run_cli(["--db", str(self.db_path), "audit-verify"])
+        self.assertEqual(code, 0)
+        self.assertTrue(payload["valid"])
+
+        with closing(sqlite3.connect(str(self.db_path))) as db:
+            db.execute(
+                "UPDATE audit_events SET details_json='{\"tampered\": true}' "
+                "WHERE finding_id=? AND event_type='finding_created'",
+                (finding_id,),
+            )
+            db.commit()
+
+        tampered_code, tampered = run_cli(["--db", str(self.db_path), "audit-verify"])
+        self.assertEqual(tampered_code, 1)
+        self.assertFalse(tampered["valid"])
+        self.assertIn("audit chain invalid", tampered["message"])
+
+    def test_execute_requires_dry_run_flag(self) -> None:
+        finding_id = self._ingest()
+
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as raised:
+                cli.main([
+                    "--db", str(self.db_path), "execute",
+                    "--finding", finding_id, "--actor", "worker-01",
+                ])
+
+        self.assertEqual(raised.exception.code, 2)
+
+    def test_demo_all_scenarios(self) -> None:
+        samples = sorted(path.name for path in SAMPLE_DATA.glob("*.json"))
+        self.assertEqual(
+            samples,
+            ["brute-force-alert.json", "malware-alert.json", "privilege-escalation-alert.json"],
+        )
+
+        for sample in samples:
+            with self.subTest(sample=sample):
+                db_path = self.temp_dir / f"demo-{sample}.db"
+                output_dir = self.temp_dir / f"evidence-{sample}"
+                code, payload = run_cli([
+                    "--db", str(db_path), "demo",
+                    "--alert", str(SAMPLE_DATA / sample),
+                    "--output", str(output_dir),
+                ])
+                self.assertEqual(code, 0)
+                self.assertEqual(payload["status"], "closed")
+                self.assertTrue(payload["simulated"])
+                self.assertTrue(payload["audit"]["valid"])
+
+    def test_demo_rejects_reused_database(self) -> None:
+        alert_path = str(SAMPLE_DATA / "brute-force-alert.json")
+        run_cli([
+            "--db", str(self.db_path), "demo", "--alert", alert_path,
+            "--output", str(self.temp_dir / "evidence-first"),
+        ])
+
+        with self.assertRaisesRegex(RuntimeError, "use a fresh database"):
+            run_cli([
+                "--db", str(self.db_path), "demo", "--alert", alert_path,
+                "--output", str(self.temp_dir / "evidence-second"),
+            ])
+
+        self.assertFalse((self.temp_dir / "evidence-second").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
