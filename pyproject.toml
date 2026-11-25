@@ -20,3 +20,6 @@ mini-soar = "mini_soar.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["mini_soar*"]
+
+[tool.setuptools.package-data]
+mini_soar = ["data/*.json"]

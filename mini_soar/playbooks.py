@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
-from pathlib import Path
+from importlib import resources
 from typing import Any
 
 
-CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "response-playbooks.json"
+def _config_text() -> str:
+    resource = resources.files("mini_soar").joinpath("data").joinpath("response-playbooks.json")
+    return resource.read_text(encoding="utf-8")
 REQUIRED_FIELDS = {
     "playbook_id", "version", "trigger", "minimum_severity", "allowed_roles",
     "approval_ttl_minutes", "max_attempts", "actions",
@@ -16,7 +18,7 @@ REQUIRED_FIELDS = {
 
 
 def _load_playbooks() -> dict[str, dict[str, Any]]:
-    payload = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    payload = json.loads(_config_text())
     if payload.get("environment") != "synthetic-lab" or payload.get("dry_run_only") is not True:
         raise ValueError("playbook configuration must be synthetic-lab and dry-run-only")
 
