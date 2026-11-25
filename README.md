@@ -126,7 +126,7 @@ flowchart LR
     AUDIT --- CLOSE
 ```
 
-`mini_soar/cli.py` is the entry point. `MiniSoarService` in `mini_soar/service.py` enforces the lifecycle; `WorkflowStore` in `mini_soar/store.py` persists state and audit events. Playbooks are loaded and validated from `config/response-playbooks.json` by `mini_soar/playbooks.py`.
+`mini_soar/cli.py` is the entry point. `MiniSoarService` in `mini_soar/service.py` enforces the lifecycle; `WorkflowStore` in `mini_soar/store.py` persists state and audit events. Playbooks are loaded and validated from `mini_soar/data/response-playbooks.json` by `mini_soar/playbooks.py`. The policy ships as package data (`[tool.setuptools.package-data]`), so the installed `mini-soar` console script works outside a source checkout.
 
 The actor-role map is a small code-owned **concept control** in `service.py`; it avoids caller-selected roles in the CLI. It is not authentication and must not be treated as production RBAC.
 
@@ -261,7 +261,7 @@ python scripts/generate_debug_proof.py --output docs/evidence/debug-validation
 The current local validation recorded in this repository ran:
 
 ```text
-Ran 25 tests ... OK
+Ran 37 tests ... OK
 ```
 
 using:
@@ -319,12 +319,15 @@ Mini-SOAR/
 │   ├── playbooks.py    # Validated loading of response-playbooks.json
 │   ├── service.py      # Workflow state transitions and control checks
 │   ├── adapters.py     # Allowlisted simulation-only response actions
-│   └── store.py        # SQLite schema, workflow records, and audit chain
-├── config/
-│   └── response-playbooks.json  # Versioned synthetic/dry-run playbook policy
+│   ├── store.py        # SQLite schema, workflow records, and audit chain
+│   └── data/
+│       └── response-playbooks.json  # Versioned synthetic/dry-run playbook policy
 ├── sample_data/        # Brute-force, malware, and privilege-escalation alerts
 ├── tests/
-│   └── test_workflow.py # Workflow and negative-control tests
+│   ├── test_workflow.py          # Workflow and negative-control tests
+│   ├── test_cli.py               # CLI command and scenario coverage
+│   ├── test_packaging.py         # Packaged playbook policy checks
+│   └── test_store_concurrency.py # Concurrent audit-chain append test
 ├── scripts/
 │   └── generate_debug_proof.py  # Re-runs validation and renders proof images
 ├── docs/
@@ -334,7 +337,7 @@ Mini-SOAR/
 │   └── evidence/
 │       ├── concept-validation/
 │       └── debug-validation/
-└── .github/workflows/ci.yml  # Compile, unit-test, and synthetic demo CI
+└── .github/workflows/ci.yml  # Compile, unit-test, evidence-checksum, and 3-scenario demo CI
 ```
 
 ## Production boundary
