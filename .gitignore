@@ -7,3 +7,10 @@ dist/
 build/
 *.egg-info/
 .env
+.venv/
+venv/
+.ruff_cache/
+.mypy_cache/
+.idea/
+.vscode/
+.archify/
