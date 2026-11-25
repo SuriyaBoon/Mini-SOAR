@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -162,42 +163,62 @@ class WorkflowStore:
         finding_id: str | None,
         details: dict[str, Any],
     ) -> dict[str, Any]:
-        with closing(self.connect()) as db:
-            last = db.execute(
-                "SELECT event_hash FROM audit_events ORDER BY sequence DESC LIMIT 1"
-            ).fetchone()
-            previous_hash = last["event_hash"] if last else GENESIS_HASH
-            occurred_at = utc_now()
-            seed = canonical_json({
-                "event_type": event_type,
-                "actor_id": actor_id,
-                "finding_id": finding_id,
-                "occurred_at": occurred_at,
-                "details": details,
-                "previous_hash": previous_hash,
-            })
-            event_id = "AUD-" + sha256_text(seed)[:16].upper()
-            material = {
-                "event_id": event_id,
-                "finding_id": finding_id,
-                "actor_id": actor_id,
-                "actor_type": actor_type,
-                "event_type": event_type,
-                "details": details,
-                "previous_hash": previous_hash,
-                "occurred_at": occurred_at,
-            }
-            event_hash = sha256_text(canonical_json(material))
-            db.execute(
-                """INSERT INTO audit_events
-                (event_id, finding_id, actor_id, actor_type, event_type,
-                 details_json, previous_hash, event_hash, occurred_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (event_id, finding_id, actor_id, actor_type, event_type,
-                 canonical_json(details), previous_hash, event_hash, occurred_at),
-            )
-            db.commit()
-            return {**material, "event_hash": event_hash}
+        # The tail read and the insert must be one transaction: two writers that read the
+        # same previous_hash would fork the chain and permanently fail verify_audit().
+        deadline = time.monotonic() + 10.0
+        delay = 0.01
+        while True:
+            try:
+                with closing(self.connect()) as db:
+                    db.isolation_level = None
+                    db.execute("BEGIN IMMEDIATE")
+                    try:
+                        last = db.execute(
+                            "SELECT event_hash FROM audit_events ORDER BY sequence DESC LIMIT 1"
+                        ).fetchone()
+                        previous_hash = last["event_hash"] if last else GENESIS_HASH
+                        occurred_at = utc_now()
+                        seed = canonical_json({
+                            "event_type": event_type,
+                            "actor_id": actor_id,
+                            "finding_id": finding_id,
+                            "occurred_at": occurred_at,
+                            "details": details,
+                            "previous_hash": previous_hash,
+                        })
+                        event_id = "AUD-" + sha256_text(seed)[:16].upper()
+                        material = {
+                            "event_id": event_id,
+                            "finding_id": finding_id,
+                            "actor_id": actor_id,
+                            "actor_type": actor_type,
+                            "event_type": event_type,
+                            "details": details,
+                            "previous_hash": previous_hash,
+                            "occurred_at": occurred_at,
+                        }
+                        event_hash = sha256_text(canonical_json(material))
+                        db.execute(
+                            """INSERT INTO audit_events
+                            (event_id, finding_id, actor_id, actor_type, event_type,
+                             details_json, previous_hash, event_hash, occurred_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                            (event_id, finding_id, actor_id, actor_type, event_type,
+                             canonical_json(details), previous_hash, event_hash, occurred_at),
+                        )
+                        db.execute("COMMIT")
+                    except BaseException:
+                        try:
+                            db.execute("ROLLBACK")
+                        except sqlite3.Error:
+                            pass
+                        raise
+                return {**material, "event_hash": event_hash}
+            except sqlite3.OperationalError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(delay)
+                delay = min(delay * 2, 0.5)
 
     def verify_audit(self) -> tuple[bool, str]:
         previous = GENESIS_HASH
