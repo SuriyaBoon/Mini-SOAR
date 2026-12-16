@@ -5,14 +5,46 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from .models import SUPPORTED_KINDS, canonical_json, sha256_text, utc_now
 
 
 GENESIS_HASH = "0" * 64
+
+# Mandatory lifecycle evidence per terminal/intermediate finding status. A status may also
+# require one event out of an alternative set (for example a finding can land in
+# manual_review because of a missing playbook, a failed mock action or a failed verification).
+LIFECYCLE_REQUIRED_EVENTS: dict[str, tuple[set[str], set[str] | None]] = {
+    "pending_approval": ({"alert_received", "finding_created"}, None),
+    "manual_review": (
+        {"alert_received", "finding_created"},
+        {"manual_review_required", "mock_action_failed", "verification_failed"},
+    ),
+    "approved": ({"alert_received", "finding_created", "approval_approved"}, None),
+    "rejected": ({"alert_received", "finding_created", "approval_rejected"}, None),
+    "planned": (
+        {"alert_received", "finding_created", "approval_approved", "plan_created"},
+        None,
+    ),
+    "pending_verification": (
+        {"alert_received", "finding_created", "approval_approved", "plan_created",
+         "response_started", "response_completed"},
+        None,
+    ),
+    "verified": (
+        {"alert_received", "finding_created", "approval_approved", "plan_created",
+         "response_started", "response_completed", "verification_passed"},
+        None,
+    ),
+    "closed": (
+        {"alert_received", "finding_created", "approval_approved", "plan_created",
+         "response_started", "response_completed", "verification_passed", "finding_closed"},
+        None,
+    ),
+}
 
 
 class WorkflowStore:
@@ -26,6 +58,47 @@ class WorkflowStore:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys = ON")
         return db
+
+    @contextmanager
+    def _connection(self, db: sqlite3.Connection | None = None) -> Iterator[sqlite3.Connection]:
+        """Yield a caller-owned connection or a short-lived standalone one."""
+        if db is not None:
+            yield db
+            return
+        with closing(self.connect()) as owned:
+            yield owned
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """Open one ``BEGIN IMMEDIATE`` transaction with bounded exponential backoff."""
+        deadline = time.monotonic() + 10.0
+        delay = 0.01
+        db: sqlite3.Connection | None = None
+        while db is None:
+            candidate = self.connect()
+            candidate.isolation_level = None
+            try:
+                candidate.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError:
+                candidate.close()
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(delay)
+                delay = min(delay * 2, 0.5)
+                continue
+            db = candidate
+        try:
+            yield db
+        except BaseException:
+            try:
+                db.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+        else:
+            db.execute("COMMIT")
+        finally:
+            db.close()
 
     def initialize(self) -> None:
         schema = """
@@ -163,6 +236,50 @@ class WorkflowStore:
         result["supported"] = result["kind"] in SUPPORTED_KINDS
         return result
 
+    def _append_audit_on(
+        self,
+        db: sqlite3.Connection,
+        event_type: str,
+        actor_id: str,
+        actor_type: str,
+        finding_id: str | None,
+        details: dict[str, Any],
+    ) -> dict[str, Any]:
+        last = db.execute(
+            "SELECT event_hash FROM audit_events ORDER BY sequence DESC LIMIT 1"
+        ).fetchone()
+        previous_hash = last["event_hash"] if last else GENESIS_HASH
+        occurred_at = utc_now()
+        seed = canonical_json({
+            "event_type": event_type,
+            "actor_id": actor_id,
+            "finding_id": finding_id,
+            "occurred_at": occurred_at,
+            "details": details,
+            "previous_hash": previous_hash,
+        })
+        event_id = "AUD-" + sha256_text(seed)[:16].upper()
+        material = {
+            "event_id": event_id,
+            "finding_id": finding_id,
+            "actor_id": actor_id,
+            "actor_type": actor_type,
+            "event_type": event_type,
+            "details": details,
+            "previous_hash": previous_hash,
+            "occurred_at": occurred_at,
+        }
+        event_hash = sha256_text(canonical_json(material))
+        db.execute(
+            """INSERT INTO audit_events
+            (event_id, finding_id, actor_id, actor_type, event_type,
+             details_json, previous_hash, event_hash, occurred_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (event_id, finding_id, actor_id, actor_type, event_type,
+             canonical_json(details), previous_hash, event_hash, occurred_at),
+        )
+        return {**material, "event_hash": event_hash}
+
     def append_audit(
         self,
         event_type: str,
@@ -170,58 +287,31 @@ class WorkflowStore:
         actor_type: str,
         finding_id: str | None,
         details: dict[str, Any],
+        db: sqlite3.Connection | None = None,
     ) -> dict[str, Any]:
         # The tail read and the insert must be one transaction: two writers that read the
         # same previous_hash would fork the chain and permanently fail verify_audit().
+        if db is not None:
+            return self._append_audit_on(db, event_type, actor_id, actor_type, finding_id, details)
         deadline = time.monotonic() + 10.0
         delay = 0.01
         while True:
             try:
-                with closing(self.connect()) as db:
-                    db.isolation_level = None
-                    db.execute("BEGIN IMMEDIATE")
+                with closing(self.connect()) as owned:
+                    owned.isolation_level = None
+                    owned.execute("BEGIN IMMEDIATE")
                     try:
-                        last = db.execute(
-                            "SELECT event_hash FROM audit_events ORDER BY sequence DESC LIMIT 1"
-                        ).fetchone()
-                        previous_hash = last["event_hash"] if last else GENESIS_HASH
-                        occurred_at = utc_now()
-                        seed = canonical_json({
-                            "event_type": event_type,
-                            "actor_id": actor_id,
-                            "finding_id": finding_id,
-                            "occurred_at": occurred_at,
-                            "details": details,
-                            "previous_hash": previous_hash,
-                        })
-                        event_id = "AUD-" + sha256_text(seed)[:16].upper()
-                        material = {
-                            "event_id": event_id,
-                            "finding_id": finding_id,
-                            "actor_id": actor_id,
-                            "actor_type": actor_type,
-                            "event_type": event_type,
-                            "details": details,
-                            "previous_hash": previous_hash,
-                            "occurred_at": occurred_at,
-                        }
-                        event_hash = sha256_text(canonical_json(material))
-                        db.execute(
-                            """INSERT INTO audit_events
-                            (event_id, finding_id, actor_id, actor_type, event_type,
-                             details_json, previous_hash, event_hash, occurred_at)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                            (event_id, finding_id, actor_id, actor_type, event_type,
-                             canonical_json(details), previous_hash, event_hash, occurred_at),
+                        record = self._append_audit_on(
+                            owned, event_type, actor_id, actor_type, finding_id, details
                         )
-                        db.execute("COMMIT")
+                        owned.execute("COMMIT")
                     except BaseException:
                         try:
-                            db.execute("ROLLBACK")
+                            owned.execute("ROLLBACK")
                         except sqlite3.Error:
                             pass
                         raise
-                return {**material, "event_hash": event_hash}
+                return record
             except sqlite3.OperationalError:
                 if time.monotonic() >= deadline:
                     raise
@@ -232,6 +322,9 @@ class WorkflowStore:
         previous = GENESIS_HASH
         with closing(self.connect()) as db:
             rows = db.execute("SELECT * FROM audit_events ORDER BY sequence").fetchall()
+            findings = db.execute(
+                "SELECT finding_id, status FROM findings ORDER BY created_at, finding_id"
+            ).fetchall()
         for row in rows:
             details = json.loads(row["details_json"])
             material = {
@@ -248,6 +341,23 @@ class WorkflowStore:
             if row["previous_hash"] != previous or row["event_hash"] != calculated:
                 return False, f"audit chain invalid at {row['event_id']}"
             previous = row["event_hash"]
+
+        # A valid hash chain over a truncated table is still a truncated history: every
+        # finding must still carry the lifecycle evidence implied by its current status.
+        events_by_finding: dict[str, set[str]] = {}
+        for row in rows:
+            finding_ref = row["finding_id"]
+            if finding_ref is None:
+                continue
+            events_by_finding.setdefault(finding_ref, set()).add(row["event_type"])
+        for finding in findings:
+            fid = finding["finding_id"]
+            observed = events_by_finding.get(fid, set())
+            required, alternatives = LIFECYCLE_REQUIRED_EVENTS.get(finding["status"], (set(), None))
+            if not required.issubset(observed):
+                return False, f"audit chain invalid: missing lifecycle events for {fid}"
+            if alternatives is not None and not alternatives & observed:
+                return False, f"audit chain invalid: missing lifecycle events for {fid}"
         return True, f"audit chain valid ({len(rows)} events)"
 
     def insert_alert(self, alert: dict[str, Any]) -> tuple[dict[str, Any], bool]:
@@ -289,9 +399,11 @@ class WorkflowStore:
             )
             db.commit()
 
-    def get_finding(self, finding_id: str) -> dict[str, Any]:
-        with closing(self.connect()) as db:
-            row = db.execute("SELECT * FROM findings WHERE finding_id = ?", (finding_id,)).fetchone()
+    def get_finding(self, finding_id: str, db: sqlite3.Connection | None = None) -> dict[str, Any]:
+        with self._connection(db) as conn:
+            row = conn.execute(
+                "SELECT * FROM findings WHERE finding_id = ?", (finding_id,)
+            ).fetchone()
         if not row:
             raise KeyError(f"finding not found: {finding_id}")
         return dict(row)
@@ -303,9 +415,11 @@ class WorkflowStore:
             raise KeyError(f"finding not found for alert: {alert_id}")
         return dict(row)
 
-    def get_alert_for_finding(self, finding_id: str) -> dict[str, Any]:
-        with closing(self.connect()) as db:
-            row = db.execute(
+    def get_alert_for_finding(
+        self, finding_id: str, db: sqlite3.Connection | None = None
+    ) -> dict[str, Any]:
+        with self._connection(db) as conn:
+            row = conn.execute(
                 "SELECT a.* FROM alerts a JOIN findings f ON f.alert_id=a.alert_id WHERE f.finding_id=?",
                 (finding_id,),
             ).fetchone()
@@ -314,7 +428,14 @@ class WorkflowStore:
             raise KeyError(f"alert not found for finding: {finding_id}")
         return decoded
 
-    def update_finding(self, finding_id: str, status: str, **fields: Any) -> None:
+    def update_finding(
+        self,
+        finding_id: str,
+        status: str,
+        expected_status: str | None = None,
+        db: sqlite3.Connection | None = None,
+        **fields: Any,
+    ) -> None:
         allowed = {"playbook_id", "playbook_version", "action_hash", "executor_id"}
         invalid = set(fields) - allowed
         if invalid:
@@ -324,14 +445,32 @@ class WorkflowStore:
         for key, value in fields.items():
             assignments.append(f"{key} = ?")
             values.append(value)
+        where = "finding_id = ?"
         values.append(finding_id)
-        with closing(self.connect()) as db:
-            db.execute(f"UPDATE findings SET {', '.join(assignments)} WHERE finding_id = ?", values)
-            db.commit()
+        if expected_status is not None:
+            where += " AND status = ?"
+            values.append(expected_status)
+        with self._connection(db) as conn:
+            cursor = conn.execute(
+                f"UPDATE findings SET {', '.join(assignments)} WHERE {where}", values
+            )
+            if expected_status is not None and cursor.rowcount != 1:
+                current = conn.execute(
+                    "SELECT status FROM findings WHERE finding_id = ?", (finding_id,)
+                ).fetchone()
+                if current is None:
+                    raise KeyError(f"finding not found: {finding_id}")
+                raise RuntimeError(
+                    f"finding {finding_id} is {current['status']}; expected {expected_status}"
+                )
+            if db is None:
+                conn.commit()
 
-    def insert_approval(self, record: dict[str, Any]) -> None:
-        with closing(self.connect()) as db:
-            db.execute(
+    def insert_approval(
+        self, record: dict[str, Any], db: sqlite3.Connection | None = None
+    ) -> None:
+        with self._connection(db) as conn:
+            conn.execute(
                 """INSERT INTO approvals VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 tuple(record[key] for key in (
                     "approval_id", "finding_id", "playbook_id", "playbook_version",
@@ -339,30 +478,36 @@ class WorkflowStore:
                     "expires_at", "decided_at",
                 )),
             )
-            db.commit()
+            if db is None:
+                conn.commit()
 
-    def latest_approval(self, finding_id: str) -> dict[str, Any] | None:
-        with closing(self.connect()) as db:
-            row = db.execute(
+    def latest_approval(
+        self, finding_id: str, db: sqlite3.Connection | None = None
+    ) -> dict[str, Any] | None:
+        with self._connection(db) as conn:
+            row = conn.execute(
                 "SELECT * FROM approvals WHERE finding_id=? ORDER BY decided_at DESC LIMIT 1",
                 (finding_id,),
             ).fetchone()
         return self._dict(row)
 
-    def insert_plan(self, plan: dict[str, Any]) -> None:
-        with closing(self.connect()) as db:
-            db.execute(
+    def insert_plan(self, plan: dict[str, Any], db: sqlite3.Connection | None = None) -> None:
+        with self._connection(db) as conn:
+            conn.execute(
                 """INSERT INTO plans VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (plan["plan_id"], plan["finding_id"], plan["playbook_id"],
                  plan["playbook_version"], plan["action_hash"],
                  canonical_json(plan["actions"]), "dry-run", "synthetic-lab",
                  plan["created_by"], plan["created_at"]),
             )
-            db.commit()
+            if db is None:
+                conn.commit()
 
-    def get_plan(self, finding_id: str) -> dict[str, Any]:
-        with closing(self.connect()) as db:
-            row = db.execute("SELECT * FROM plans WHERE finding_id=?", (finding_id,)).fetchone()
+    def get_plan(self, finding_id: str, db: sqlite3.Connection | None = None) -> dict[str, Any]:
+        with self._connection(db) as conn:
+            row = conn.execute(
+                "SELECT * FROM plans WHERE finding_id=?", (finding_id,)
+            ).fetchone()
         if not row:
             raise KeyError(f"plan not found for finding: {finding_id}")
         result = dict(row)
@@ -383,9 +528,11 @@ class WorkflowStore:
             )
             db.commit()
 
-    def action_results(self, finding_id: str) -> list[dict[str, Any]]:
-        with closing(self.connect()) as db:
-            rows = db.execute(
+    def action_results(
+        self, finding_id: str, db: sqlite3.Connection | None = None
+    ) -> list[dict[str, Any]]:
+        with self._connection(db) as conn:
+            rows = conn.execute(
                 "SELECT * FROM action_results WHERE finding_id=? ORDER BY created_at", (finding_id,)
             ).fetchall()
         results = []
@@ -397,19 +544,24 @@ class WorkflowStore:
             results.append(item)
         return results
 
-    def insert_verification(self, record: dict[str, Any]) -> None:
-        with closing(self.connect()) as db:
-            db.execute(
+    def insert_verification(
+        self, record: dict[str, Any], db: sqlite3.Connection | None = None
+    ) -> None:
+        with self._connection(db) as conn:
+            conn.execute(
                 "INSERT INTO verifications VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (record["verification_id"], record["finding_id"], record["verifier_id"],
                  int(record["passed"]), canonical_json(record["checks"]), record["notes"],
                  record["verified_at"]),
             )
-            db.commit()
+            if db is None:
+                conn.commit()
 
-    def latest_verification(self, finding_id: str) -> dict[str, Any] | None:
-        with closing(self.connect()) as db:
-            row = db.execute(
+    def latest_verification(
+        self, finding_id: str, db: sqlite3.Connection | None = None
+    ) -> dict[str, Any] | None:
+        with self._connection(db) as conn:
+            row = conn.execute(
                 "SELECT * FROM verifications WHERE finding_id=? ORDER BY verified_at DESC LIMIT 1",
                 (finding_id,),
             ).fetchone()
@@ -429,23 +581,27 @@ class WorkflowStore:
             db.commit()
         return dict(row)
 
-    def close_ticket(self, finding_id: str) -> None:
-        with closing(self.connect()) as db:
-            db.execute(
+    def close_ticket(self, finding_id: str, db: sqlite3.Connection | None = None) -> None:
+        with self._connection(db) as conn:
+            conn.execute(
                 "UPDATE tickets SET status='closed', closed_at=? WHERE finding_id=?",
                 (utc_now(), finding_id),
             )
-            db.commit()
+            if db is None:
+                conn.commit()
 
-    def ensure_mock_account(self, account: str) -> None:
-        with closing(self.connect()) as db:
-            db.execute("INSERT OR IGNORE INTO mock_accounts VALUES (?, 1)", (account,))
-            db.commit()
+    def ensure_mock_account(self, account: str, db: sqlite3.Connection | None = None) -> None:
+        with self._connection(db) as conn:
+            conn.execute("INSERT OR IGNORE INTO mock_accounts VALUES (?, 1)", (account,))
+            if db is None:
+                conn.commit()
 
-    def mock_account(self, account: str) -> dict[str, Any]:
-        self.ensure_mock_account(account)
-        with closing(self.connect()) as db:
-            row = db.execute("SELECT * FROM mock_accounts WHERE account=?", (account,)).fetchone()
+    def mock_account(
+        self, account: str, db: sqlite3.Connection | None = None
+    ) -> dict[str, Any]:
+        self.ensure_mock_account(account, db=db)
+        with self._connection(db) as conn:
+            row = conn.execute("SELECT * FROM mock_accounts WHERE account=?", (account,)).fetchone()
         return {"account": row["account"], "enabled": bool(row["enabled"])}
 
     def disable_mock_account(self, account: str) -> dict[str, Any]:
@@ -455,15 +611,18 @@ class WorkflowStore:
             db.commit()
         return self.mock_account(account)
 
-    def ensure_mock_asset(self, asset_id: str) -> None:
-        with closing(self.connect()) as db:
-            db.execute("INSERT OR IGNORE INTO mock_assets VALUES (?, 'connected')", (asset_id,))
-            db.commit()
+    def ensure_mock_asset(self, asset_id: str, db: sqlite3.Connection | None = None) -> None:
+        with self._connection(db) as conn:
+            conn.execute("INSERT OR IGNORE INTO mock_assets VALUES (?, 'connected')", (asset_id,))
+            if db is None:
+                conn.commit()
 
-    def mock_asset(self, asset_id: str) -> dict[str, Any]:
-        self.ensure_mock_asset(asset_id)
-        with closing(self.connect()) as db:
-            row = db.execute("SELECT * FROM mock_assets WHERE asset_id=?", (asset_id,)).fetchone()
+    def mock_asset(
+        self, asset_id: str, db: sqlite3.Connection | None = None
+    ) -> dict[str, Any]:
+        self.ensure_mock_asset(asset_id, db=db)
+        with self._connection(db) as conn:
+            row = conn.execute("SELECT * FROM mock_assets WHERE asset_id=?", (asset_id,)).fetchone()
         return {"asset_id": row["asset_id"], "network_state": row["network_state"]}
 
     def isolate_mock_asset(self, asset_id: str) -> dict[str, Any]:

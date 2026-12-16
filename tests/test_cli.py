@@ -227,6 +227,51 @@ class CliTests(unittest.TestCase):
 
         self.assertFalse((self.temp_dir / "evidence-second").exists())
 
+    def test_audit_verify_detects_truncated_lifecycle_events(self) -> None:
+        self._ingest()
+
+        with closing(sqlite3.connect(str(self.db_path))) as db:
+            db.execute("DELETE FROM audit_events WHERE event_type='finding_created'")
+            db.commit()
+
+        code, payload = run_cli(["--db", str(self.db_path), "audit-verify"])
+        self.assertEqual(code, 1)
+        self.assertFalse(payload["valid"])
+        self.assertIn("missing lifecycle events", payload["message"])
+
+    def test_case_variant_worker_cannot_verify_via_cli(self) -> None:
+        finding_id = self._ingest()
+        run_cli([
+            "--db", str(self.db_path), "approve", "--finding", finding_id,
+            "--actor", "approver-01", "--reason", "Synthetic approval for CLI test",
+        ])
+        run_cli([
+            "--db", str(self.db_path), "plan", "--finding", finding_id,
+            "--actor", "analyst-01",
+        ])
+        run_cli([
+            "--db", str(self.db_path), "execute", "--finding", finding_id,
+            "--actor", "worker-01", "--dry-run",
+        ])
+
+        with self.assertRaises(PermissionError):
+            run_cli([
+                "--db", str(self.db_path), "verify", "--finding", finding_id,
+                "--actor", "WORKER-01",
+            ])
+
+        _, verification = run_cli([
+            "--db", str(self.db_path), "verify", "--finding", finding_id,
+            "--actor", "verifier-01",
+        ])
+        self.assertTrue(verification["passed"])
+        _, closed = run_cli([
+            "--db", str(self.db_path), "close", "--finding", finding_id,
+            "--actor", "Verifier-01", "--reason", "All simulated checks passed",
+        ])
+        self.assertEqual(closed["status"], "closed")
+        self.assertEqual(closed["executor_id"], "worker-01")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,11 +4,13 @@ import hashlib
 import json
 import sqlite3
 import tempfile
+import threading
 import unittest
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
+from mini_soar.models import canonical_json, sha256_text
 from mini_soar.service import MiniSoarService
 
 
@@ -295,6 +297,195 @@ class MiniSoarWorkflowTests(unittest.TestCase):
             db.commit()
         with self.assertRaisesRegex(RuntimeError, "audit chain invalid"):
             self.service.export_evidence(finding_id, str(self.root / "evidence"))
+
+    def test_case_variant_worker_cannot_verify_own_action(self) -> None:
+        finding_id = self.ingest()
+        self.approve_plan_execute(finding_id)
+        for variant in ("WORKER-01", "  Worker-01  ", "ｗｏｒｋｅｒ-０１"):
+            with self.subTest(actor=variant):
+                with self.assertRaises(PermissionError):
+                    self.service.verify(finding_id, variant)
+        self.assertEqual(
+            self.service.store.get_finding(finding_id)["status"], "pending_verification"
+        )
+        self.assertTrue(self.service.verify(finding_id, "verifier-01")["passed"])
+
+    def test_case_variant_risk_owner_cannot_approve_and_owner_is_preserved(self) -> None:
+        payload = alert()
+        payload["risk_owner"] = "Approver-01"
+        result = self.service.ingest(payload)
+        finding_id = result["finding"]["finding_id"]
+
+        with self.assertRaises(PermissionError):
+            self.service.decide(finding_id, "approver-01", "approved", "self approval")
+        with self.assertRaises(PermissionError):
+            self.service.decide(finding_id, "  APPROVER-01 ", "rejected", "self rejection")
+
+        stored_alert = self.service.store.get_alert_for_finding(finding_id)
+        self.assertEqual(stored_alert["risk_owner"], "Approver-01")
+        self.assertEqual(
+            stored_alert["payload_hash"], sha256_text(canonical_json(payload))
+        )
+        self.assertEqual(
+            self.service.store.get_finding(finding_id)["risk_owner"], "Approver-01"
+        )
+        self.assertEqual(
+            self.service.store.get_finding(finding_id)["status"], "pending_approval"
+        )
+
+    def test_actor_identifiers_are_stored_canonically(self) -> None:
+        finding_id = self.ingest("brute_force", "EVT-CANON")
+        self.service.decide(finding_id, "Approver-01", "approved", "canonical approval")
+        self.service.plan(finding_id, "Analyst-01")
+        self.service.execute(finding_id, " Worker-01 ", dry_run=True)
+        self.service.verify(finding_id, "Verifier-01")
+
+        self.assertEqual(
+            self.service.store.latest_approval(finding_id)["actor_id"], "approver-01"
+        )
+        self.assertEqual(self.service.store.get_plan(finding_id)["created_by"], "analyst-01")
+        self.assertEqual(
+            {item["actor_id"] for item in self.service.store.action_results(finding_id)},
+            {"worker-01"},
+        )
+        self.assertEqual(
+            self.service.store.get_finding(finding_id)["executor_id"], "worker-01"
+        )
+        self.assertEqual(
+            self.service.store.latest_verification(finding_id)["verifier_id"], "verifier-01"
+        )
+        snapshot = self.service.store.snapshot(finding_id)
+        self.assertNotIn("Worker-01", {event["actor_id"] for event in snapshot["audit"]})
+        self.assertNotIn("Approver-01", {event["actor_id"] for event in snapshot["audit"]})
+
+    def test_wiped_audit_events_block_closure(self) -> None:
+        finding_id = self.ingest()
+        self.approve_plan_execute(finding_id)
+        self.service.verify(finding_id, "verifier-01")
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("DELETE FROM audit_events")
+            db.commit()
+
+        valid, message = self.service.store.verify_audit()
+        self.assertFalse(valid)
+        self.assertIn("missing lifecycle events", message)
+        with self.assertRaisesRegex(RuntimeError, "missing lifecycle events"):
+            self.service.close(finding_id, "verifier-01", "should not close")
+        self.assertEqual(self.service.store.get_finding(finding_id)["status"], "verified")
+
+    def test_truncated_audit_tail_blocks_closure(self) -> None:
+        finding_id = self.ingest()
+        self.approve_plan_execute(finding_id)
+        self.service.verify(finding_id, "verifier-01")
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("DELETE FROM audit_events WHERE event_type='verification_passed'")
+            db.commit()
+
+        valid, message = self.service.store.verify_audit()
+        self.assertFalse(valid)
+        self.assertIn(f"missing lifecycle events for {finding_id}", message)
+        with self.assertRaises(RuntimeError):
+            self.service.close(finding_id, "verifier-01", "should not close")
+
+    def test_truncated_audit_blocks_evidence_export(self) -> None:
+        finding_id = self.ingest()
+        self.approve_plan_execute(finding_id)
+        self.service.verify(finding_id, "verifier-01")
+        self.service.close(finding_id, "verifier-01", "Checks passed")
+        output = self.root / "evidence-truncated"
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("DELETE FROM audit_events WHERE event_type='finding_closed'")
+            db.commit()
+
+        with self.assertRaisesRegex(RuntimeError, "audit chain invalid"):
+            self.service.export_evidence(finding_id, str(output))
+        self.assertFalse(output.exists())
+
+    def test_wiped_audit_blocks_evidence_export(self) -> None:
+        finding_id = self.ingest()
+        self.approve_plan_execute(finding_id)
+        self.service.verify(finding_id, "verifier-01")
+        self.service.close(finding_id, "verifier-01", "Checks passed")
+        output = self.root / "evidence-wiped"
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("DELETE FROM audit_events")
+            db.commit()
+
+        with self.assertRaisesRegex(RuntimeError, "audit chain invalid"):
+            self.service.export_evidence(finding_id, str(output))
+        self.assertFalse(output.exists())
+
+    def test_concurrent_decisions_keep_single_terminal_state(self) -> None:
+        finding_id = self.ingest()
+        barrier = threading.Barrier(2)
+        winners: list[str] = []
+        errors: list[BaseException] = []
+
+        def decide(decision: str) -> None:
+            try:
+                barrier.wait(timeout=10)
+                self.service.decide(finding_id, "approver-01", decision, f"{decision} race")
+                winners.append(decision)
+            except BaseException as exc:  # noqa: BLE001 - asserted below
+                errors.append(exc)
+
+        threads = [
+            threading.Thread(target=decide, args=(decision,))
+            for decision in ("approved", "rejected")
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=60)
+
+        self.assertEqual([thread.name for thread in threads if thread.is_alive()], [])
+        self.assertEqual(len(winners), 1, errors)
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], RuntimeError)
+        self.assertEqual(self.service.store.get_finding(finding_id)["status"], winners[0])
+        with closing(sqlite3.connect(self.db)) as db:
+            rows = db.execute(
+                "SELECT decision FROM approvals WHERE finding_id=?", (finding_id,)
+            ).fetchall()
+        self.assertEqual([row[0] for row in rows], winners)
+
+    def test_concurrent_verifications_keep_single_terminal_state(self) -> None:
+        finding_id = self.ingest()
+        self.approve_plan_execute(finding_id)
+        barrier = threading.Barrier(2)
+        winners: list[bool] = []
+        errors: list[BaseException] = []
+
+        def verify(passed: bool) -> None:
+            try:
+                barrier.wait(timeout=10)
+                record = self.service.verify(finding_id, "verifier-01", passed=passed)
+                winners.append(bool(record["passed"]))
+            except BaseException as exc:  # noqa: BLE001 - asserted below
+                errors.append(exc)
+
+        threads = [
+            threading.Thread(target=verify, args=(passed,)) for passed in (True, False)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=60)
+
+        self.assertEqual([thread.name for thread in threads if thread.is_alive()], [])
+        self.assertEqual(len(winners), 1, errors)
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], RuntimeError)
+        expected_status = "verified" if winners[0] else "manual_review"
+        self.assertEqual(
+            self.service.store.get_finding(finding_id)["status"], expected_status
+        )
+        with closing(sqlite3.connect(self.db)) as db:
+            rows = db.execute(
+                "SELECT passed FROM verifications WHERE finding_id=?", (finding_id,)
+            ).fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(bool(rows[0][0]), winners[0])
 
 
 if __name__ == "__main__":
