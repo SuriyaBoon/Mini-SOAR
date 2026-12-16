@@ -71,6 +71,7 @@ class MiniSoarWorkflowTests(unittest.TestCase):
         self.assertTrue(first["created"])
         self.assertFalse(second["created"])
         self.assertEqual(first["finding"]["finding_id"], second["finding"]["finding_id"])
+        self.assertTrue(second["alert"]["supported"])
 
     def test_changed_payload_with_same_identity_is_rejected(self) -> None:
         self.service.ingest(alert())
@@ -219,7 +220,7 @@ class MiniSoarWorkflowTests(unittest.TestCase):
         self.service.verify(finding_id, "verifier-01")
         self.service.close(finding_id, "verifier-01", "Checks passed")
         output = self.root / "evidence-schema"
-        self.service.export_evidence(finding_id, str(output))
+        exported = self.service.export_evidence(finding_id, str(output))
         verification = json.loads((output / "verification.json").read_text(encoding="utf-8"))
         self.assertIsInstance(verification["passed"], bool)
         self.assertTrue(verification["passed"])
@@ -228,6 +229,12 @@ class MiniSoarWorkflowTests(unittest.TestCase):
         self.assertNotIn("checks_json", verification)
         self.assertIn("verification_id", verification)
         self.assertIn("verified_at", verification)
+        alert_doc = json.loads((output / "alert.json").read_text(encoding="utf-8"))
+        self.assertIs(alert_doc["supported"], True)
+        self.assertEqual(exported["finding_id"], finding_id)
+        on_disk_manifest = hashlib.sha256((output / "SHA256SUMS.txt").read_bytes()).hexdigest()
+        self.assertEqual(exported["manifest_sha256"], on_disk_manifest)
+        self.assertRegex(exported["manifest_sha256"], r"^[0-9a-f]{64}$")
 
     def test_audit_chain_detects_tampering(self) -> None:
         self.ingest()

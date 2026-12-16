@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
+import re
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 
 from mini_soar import cli
+from mini_soar.models import canonical_json, sha256_text
 
 from contextlib import closing
 
@@ -98,6 +101,13 @@ class CliTests(unittest.TestCase):
         ])
         self.assertIn("SHA256SUMS.txt", evidence["files"])
         self.assertTrue((output_dir / "SHA256SUMS.txt").is_file())
+        self.assertEqual(evidence["finding_id"], finding_id)
+        self.assertEqual(
+            evidence["manifest_sha256"],
+            hashlib.sha256((output_dir / "SHA256SUMS.txt").read_bytes()).hexdigest(),
+        )
+        for exported_file in output_dir.iterdir():
+            self.assertNotIn(b"\r", exported_file.read_bytes(), f"CR byte in {exported_file.name}")
 
     def test_reject_marks_finding_rejected(self) -> None:
         finding_id = self._ingest()
@@ -163,6 +173,44 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(payload["status"], "closed")
                 self.assertTrue(payload["simulated"])
                 self.assertTrue(payload["audit"]["valid"])
+                self.assertEqual(
+                    payload["evidence"]["manifest_sha256"],
+                    hashlib.sha256((output_dir / "SHA256SUMS.txt").read_bytes()).hexdigest(),
+                )
+                alert_doc = json.loads((output_dir / "alert.json").read_text(encoding="utf-8"))
+                finding_doc = json.loads((output_dir / "finding.json").read_text(encoding="utf-8"))
+                verification_doc = json.loads(
+                    (output_dir / "verification.json").read_text(encoding="utf-8")
+                )
+                self.assertIs(alert_doc["supported"], True)
+                self.assertEqual(alert_doc["environment"], "synthetic-lab")
+                source_payload = {
+                    key: alert_doc[key]
+                    for key in (
+                        "source", "source_event_id", "kind", "severity", "detected_at",
+                        "asset_id", "message", "environment", "risk_owner",
+                    )
+                }
+                for optional_key in ("account", "source_ip", "evidence_ref"):
+                    if alert_doc.get(optional_key) is not None:
+                        source_payload[optional_key] = alert_doc[optional_key]
+                self.assertEqual(
+                    sha256_text(canonical_json(source_payload)), alert_doc["payload_hash"]
+                )
+                if alert_doc.get("evidence_ref") is not None:
+                    self.assertRegex(
+                        alert_doc["evidence_ref"],
+                        re.compile(
+                            r"^(?:urn:[^\s]+|(?:https|azblob|sample)://[A-Za-z0-9.-]+"
+                            r"(?:[/?#][^\s]*)?)$"
+                        ),
+                    )
+                self.assertEqual(finding_doc["alert_id"], alert_doc["alert_id"])
+                self.assertEqual(finding_doc["title"], alert_doc["message"])
+                self.assertEqual(finding_doc["risk_owner"], alert_doc["risk_owner"])
+                self.assertEqual(finding_doc["severity"], alert_doc["severity"])
+                self.assertIs(verification_doc["passed"], True)
+                self.assertNotEqual(verification_doc["verifier_id"], finding_doc["executor_id"])
 
     def test_demo_rejects_reused_database(self) -> None:
         alert_path = str(SAMPLE_DATA / "brute-force-alert.json")

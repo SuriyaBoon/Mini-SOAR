@@ -246,7 +246,7 @@ python -m mini_soar.cli --db runtime/manual.db export-evidence `
 python -m mini_soar.cli --db runtime/manual.db audit-verify
 ```
 
-`export-evidence` accepts only a closed finding whose audit chain is valid.
+`export-evidence` accepts only a closed finding whose audit chain is valid. Its JSON result returns `finding_id` and `manifest_sha256` — the lowercase SHA-256 digest of the exact `SHA256SUMS.txt` bytes written to disk — for downstream `SentinelGRC` `--expected-manifest-sha256` pinning.
 
 ### Run tests and regenerate proof
 

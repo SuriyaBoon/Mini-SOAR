@@ -33,6 +33,8 @@ Use a fresh database for each demo scenario.
 - The worker and verifier actor IDs differ.
 - Audit verification reports `valid: true`.
 - `SHA256SUMS.txt` contains relative filenames only.
+- `export-evidence` returns `finding_id` and `manifest_sha256` (the SHA-256 digest of
+  `SHA256SUMS.txt`) for downstream `SentinelGRC` `--expected-manifest-sha256` pinning.
 - The debug proof contains raw test output, a JSON report, two PNG screenshots,
   and a checksum manifest generated from the same run.
 

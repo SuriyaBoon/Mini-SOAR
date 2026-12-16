@@ -343,7 +343,13 @@ class MiniSoarService:
             checksums.append(f"{sha256_text(encoded)}  {name}")
         manifest = "\n".join(sorted(checksums)) + "\n"
         (target / "SHA256SUMS.txt").write_bytes(manifest.encode("utf-8"))
-        return {"output_dir": str(target), "files": sorted([*files, "SHA256SUMS.txt"])}
+        manifest_sha256 = sha256_text(manifest)
+        return {
+            "finding_id": finding_id_value,
+            "output_dir": str(target),
+            "files": sorted([*files, "SHA256SUMS.txt"]),
+            "manifest_sha256": manifest_sha256,
+        }
 
     @staticmethod
     def _expired(value: str) -> bool:

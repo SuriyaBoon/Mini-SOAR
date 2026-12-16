@@ -9,7 +9,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from .models import canonical_json, sha256_text, utc_now
+from .models import SUPPORTED_KINDS, canonical_json, sha256_text, utc_now
 
 
 GENESIS_HASH = "0" * 64
@@ -155,6 +155,14 @@ class WorkflowStore:
         result["checks"] = json.loads(result.pop("checks_json"))
         return result
 
+    @staticmethod
+    def _decode_alert(row: sqlite3.Row | None) -> dict[str, Any] | None:
+        result = WorkflowStore._dict(row)
+        if result is None:
+            return None
+        result["supported"] = result["kind"] in SUPPORTED_KINDS
+        return result
+
     def append_audit(
         self,
         event_type: str,
@@ -248,7 +256,9 @@ class WorkflowStore:
                 "SELECT * FROM alerts WHERE identity_hash = ?", (alert["identity_hash"],)
             ).fetchone()
             if existing:
-                return dict(existing), False
+                decoded = self._decode_alert(existing)
+                assert decoded is not None
+                return decoded, False
             db.execute(
                 """INSERT INTO alerts
                 (alert_id, identity_hash, source, source_event_id, kind, severity,
@@ -299,9 +309,10 @@ class WorkflowStore:
                 "SELECT a.* FROM alerts a JOIN findings f ON f.alert_id=a.alert_id WHERE f.finding_id=?",
                 (finding_id,),
             ).fetchone()
-        if not row:
+        decoded = self._decode_alert(row)
+        if decoded is None:
             raise KeyError(f"alert not found for finding: {finding_id}")
-        return dict(row)
+        return decoded
 
     def update_finding(self, finding_id: str, status: str, **fields: Any) -> None:
         allowed = {"playbook_id", "playbook_version", "action_hash", "executor_id"}
